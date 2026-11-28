@@ -1238,7 +1238,24 @@ input[type="time"]::-webkit-calendar-picker-indicator:hover {
 /* ---- Reports ------------------------------------------------------------- */
 .report-card { background: var(--bg-secondary); border: 1px solid var(--border-color); }
 .report-card:hover { box-shadow: 0 15px 40px rgba(0, 0, 0, .6); }
-.report-content { background: var(--bg-secondary); }
+.report-card.active-report {
+  border-color: var(--brand-gold) !important;
+  background: rgba(var(--brand-accent-rgb), .08) !important;
+  box-shadow: 0 12px 30px rgba(var(--brand-accent-rgb), .2) !important;
+  transform: translateY(-3px);
+}
+.report-card.active-report h3 { color: var(--brand-gold); }
+.report-content {
+  background: var(--bg-secondary);
+  border: 1px solid rgba(var(--brand-accent-rgb), .22);
+}
+.report-content h3 { color: var(--brand-gold); margin-top: 0; }
+.report-content .stat-item {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  color: var(--text-color);
+}
+.report-content .stat-item strong { color: var(--text-secondary); }
 
 /* ============================================================================
    8. MODALS (admin-dashboard.css base — polished dark theme elevation)

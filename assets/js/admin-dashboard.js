@@ -6165,71 +6165,131 @@ function loadReports() {
                     <p>Compare revenue, expenses, and profit trend</p>
                 </div>
             </div>
-            <h2 style="margin-top:2rem;">⬇️ Export Data</h2>
+            <div id="reportResults" style="margin-top: 1.75rem;"></div>
+            <h2 style="margin-top:2.25rem;">⬇️ Export Data</h2>
             <div class="reports-grid">
-                <div class="report-card" onclick="exportCSV('members','all')">
+                <div class="report-card" onclick="exportCSV('members','all', this)">
                     <h3>👥 All Members (CSV)</h3>
                     <p>Download men + women members as a spreadsheet</p>
                 </div>
-                <div class="report-card" onclick="exportCSV('members','men')">
+                <div class="report-card" onclick="exportCSV('members','men', this)">
                     <h3>👨 Men Members (CSV)</h3>
                     <p>Download men-only members list</p>
                 </div>
-                <div class="report-card" onclick="exportCSV('members','women')">
+                <div class="report-card" onclick="exportCSV('members','women', this)">
                     <h3>👩 Women Members (CSV)</h3>
                     <p>Download women-only members list</p>
                 </div>
-                <div class="report-card" onclick="exportCSV('payments','all')">
+                <div class="report-card" onclick="exportCSV('payments','all', this)">
                     <h3>💳 All Payments (CSV)</h3>
                     <p>Download full payment history as a spreadsheet</p>
                 </div>
-                <div class="report-card" onclick="exportCSV('payments','men')">
+                <div class="report-card" onclick="exportCSV('payments','men', this)">
                     <h3>💳 Men Payments (CSV)</h3>
                     <p>Download men-only payment history</p>
                 </div>
-                <div class="report-card" onclick="exportCSV('payments','women')">
+                <div class="report-card" onclick="exportCSV('payments','women', this)">
                     <h3>💳 Women Payments (CSV)</h3>
                     <p>Download women-only payment history</p>
                 </div>
             </div>
-            <div id="reportResults" style="margin-top: 2rem;"></div>
         </div>
     `;
     document.getElementById('contentBody').innerHTML = html;
+    generateReport('members', null, { scroll: false });
 }
 
-function generateReport(type, cardEl = null) {
+function generateReport(type, cardEl = null, opts = {}) {
     const resultsDiv = document.getElementById('reportResults');
-    resultsDiv.innerHTML = '<div class="loading">Generating report...</div>';
+    if (!resultsDiv) return;
 
-    document.querySelectorAll('.report-card').forEach(card => card.classList.remove('active-report'));
-    if (cardEl) cardEl.classList.add('active-report');
-    else document.querySelector(`.report-card[data-report="${type}"]`)?.classList.add('active-report');
+    const shouldScroll = opts.scroll !== false && !!cardEl;
+    resultsDiv.innerHTML = `<div class="report-content"><div class="loading">Generating ${Utils.sanitizeInput(type)} report...</div></div>`;
+
+    document.querySelectorAll('.report-card[data-report]').forEach(card => card.classList.remove('active-report'));
+    const targetCard = cardEl || document.querySelector(`.report-card[data-report="${type}"]`);
+    if (targetCard) targetCard.classList.add('active-report');
+
+    if (shouldScroll) {
+        resultsDiv.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    if (activeRequests.reports) {
+        activeRequests.reports.abort();
+    }
+    const controller = new AbortController();
+    activeRequests.reports = controller;
 
     const range = window.analyticsRanges?.reports || '30d';
-    fetch(`api/reports.php?action=${type}&range=${encodeURIComponent(range)}`)
-        .then(res => res.json())
+    fetch(`api/reports.php?action=${encodeURIComponent(type)}&range=${encodeURIComponent(range)}`, {
+        signal: controller.signal
+    })
+        .then(async res => {
+            const payload = await res.json().catch(() => null);
+            if (!res.ok) {
+                throw new Error(payload?.message || `Failed to load report (HTTP ${res.status})`);
+            }
+            return payload;
+        })
         .then(data => {
-            if (data.success) {
+            if (activeRequests.reports === controller) {
+                delete activeRequests.reports;
+            }
+            if (data && data.success) {
                 renderReport(data.data, type);
+                if (shouldScroll) {
+                    resultsDiv.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
             } else {
-                resultsDiv.innerHTML = `<div class="error">${data.message || 'Failed to generate report'}</div>`;
+                resultsDiv.innerHTML = `<div class="report-content"><div class="error">${Utils.sanitizeInput(data?.message || 'Failed to generate report')}</div></div>`;
             }
         })
         .catch(err => {
+            if (err && err.name === 'AbortError') return;
             console.error('Report error:', err);
-            resultsDiv.innerHTML = '<div class="error">Error generating report</div>';
+            resultsDiv.innerHTML = `<div class="report-content"><div class="error">${Utils.sanitizeInput(err?.message || 'Error generating report')}</div></div>`;
         });
 }
 
-function exportCSV(type, gender) {
+function exportCSV(type, gender, cardEl = null) {
     const url = `api/reports.php?action=export&type=${encodeURIComponent(type)}&gender=${encodeURIComponent(gender)}`;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    if (cardEl) {
+        cardEl.classList.add('active-report');
+        setTimeout(() => cardEl.classList.remove('active-report'), 1000);
+    }
+    if (typeof Utils !== 'undefined' && Utils.showNotification) {
+        Utils.showNotification('Preparing CSV download...', 'info');
+    }
+
+    fetch(url)
+        .then(async res => {
+            const contentType = res.headers.get('content-type') || '';
+            if (!res.ok || contentType.includes('application/json')) {
+                const payload = await res.json().catch(() => null);
+                throw new Error(payload?.message || `Export failed (HTTP ${res.status})`);
+            }
+            const disposition = res.headers.get('content-disposition') || '';
+            const match = disposition.match(/filename="([^"]+)"/i);
+            const filename = match ? match[1] : `${type}_${gender}.csv`;
+            const blob = await res.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+            if (typeof Utils !== 'undefined' && Utils.showNotification) {
+                Utils.showNotification(`Downloaded ${filename}`, 'success');
+            }
+        })
+        .catch(err => {
+            console.error('Export error:', err);
+            if (typeof Utils !== 'undefined' && Utils.showNotification) {
+                Utils.showNotification(err?.message || 'Failed to export CSV', 'error');
+            }
+        });
 }
 
 function renderReport(data, type) {
@@ -6284,6 +6344,7 @@ function renderReport(data, type) {
                         <div class="chart-card"><div class="chart-card-header"><h3>Dues Trend</h3><small>Outstanding dues over time</small></div><canvas id="defaultersTrendChart" width="520" height="220"></canvas></div>
                     </div>
                     ${defaulters.length > 0 ? `
+                        <div class="table-container" style="margin-top:1rem;overflow-x:auto;">
                         <table class="data-table">
                             <thead>
                                 <tr>
@@ -6318,6 +6379,7 @@ function renderReport(data, type) {
                                     `).join('')}
                             </tbody>
                         </table>
+                        </div>
                     ` : '<div class="empty-state"><strong>No unpaid members found</strong>All members are up to date.</div>'}
                 </div>
             `;
