@@ -223,6 +223,16 @@ try {
             }
             break;
 
+        case 'next_code':
+            require_once __DIR__ . '/../app/models/MemberRegistration.php';
+            $regModel = new MemberRegistration($db);
+            echo json_encode([
+                'success' => true,
+                'gender' => $gender,
+                'next_code' => $regModel->suggestNextMemberCode($gender),
+            ]);
+            break;
+
         case 'create':
             AuthHelper::ensureAdminAction('Only admin can create members');
             if ($method === 'POST') {
@@ -242,6 +252,9 @@ try {
                         exit;
                     }
                 }
+
+                // Enforce gender code prefix: M... for men, F... for women
+                $data['member_code'] = Member::normalizeCodeForGender((string)$data['member_code'], $gender);
 
                 // Validate phone number format
                 $phone = preg_replace('/\D/', '', $data['phone']);
@@ -360,6 +373,10 @@ try {
                     http_response_code(404);
                     echo json_encode(['success' => false, 'message' => 'Member not found']);
                     exit;
+                }
+
+                if (strcasecmp(trim((string)$data['member_code']), trim((string)($currentMember['member_code'] ?? ''))) !== 0) {
+                    $data['member_code'] = Member::normalizeCodeForGender((string)$data['member_code'], $gender);
                 }
 
                 $expectedUpdatedAt = trim((string)($data['expected_updated_at'] ?? ''));

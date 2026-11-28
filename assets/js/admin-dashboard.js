@@ -1565,8 +1565,35 @@ function renderMembersTable(members, pagination) {
     document.getElementById('membersTableContainer').innerHTML = html;
 }
 
-function showAddMemberForm() {
+function normalizeMemberCodeForGender(rawCode, gender) {
+    const prefix = gender === 'women' ? 'F' : 'M';
+    const trimmed = String(rawCode || '').trim().toUpperCase();
+    if (!trimmed) return '';
+    if (/^\d+$/.test(trimmed)) {
+        return prefix + trimmed;
+    }
+    return trimmed;
+}
+
+function validateMemberCodeForGender(rawCode, gender) {
+    const prefix = gender === 'women' ? 'F' : 'M';
+    const label = gender === 'women' ? 'Female' : 'Male';
+    const normalized = normalizeMemberCodeForGender(rawCode, gender);
+    if (!normalized) {
+        return { valid: false, code: '', message: 'Member code is required.' };
+    }
+    const rx = new RegExp('^' + prefix + '[A-Z0-9_-]+$');
+    if (!rx.test(normalized)) {
+        return { valid: false, code: normalized, message: `${label} member code must start with ${prefix} (e.g. ${prefix}8765).` };
+    }
+    return { valid: true, code: normalized, message: '' };
+}
+
+function showAddMemberForm(options = {}) {
     if (!requireAdminAccess('add members')) return;
+    const isEdit = Boolean(options && options.isEdit);
+    const codePrefix = currentGender === 'women' ? 'F' : 'M';
+    const genderLabel = currentGender === 'women' ? 'Female' : 'Male';
 
     const offlineDraftNote = !Utils.isOnline()
         ? '<div class="simple-note" style="border-left: 4px solid #f59e0b; background: #fffbeb;"><strong>Offline save:</strong> New members can queue locally without a fresh photo. Deletions stay online-only.</div>'
@@ -1576,7 +1603,7 @@ function showAddMemberForm() {
         <div class="modal" id="memberModal">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h2>Add New Member</h2>
+                    <h2>Add New Member (${genderLabel})</h2>
                     <button class="modal-close" onclick="closeMemberModal()">&times;</button>
                 </div>
                 <form id="memberForm" class="modal-body">
@@ -1589,7 +1616,8 @@ function showAddMemberForm() {
                     ${offlineDraftNote}
                     <div class="form-group">
                         <label>Member Code / Account No. *</label>
-                        <input type="text" id="memberCode" name="member_code" placeholder="Example: M001" required>
+                        <input type="text" id="memberCode" name="member_code" placeholder="Example: ${codePrefix}8765" required>
+                        <small id="memberCodeHint">${genderLabel} codes start with <strong>${codePrefix}</strong> (e.g. ${codePrefix}8765).</small>
                     </div>
                         <div class="form-group">
                         <label>Full Name *</label>
@@ -1687,6 +1715,19 @@ function showAddMemberForm() {
     populateMembershipTypeOptions();
     populateAssignedTrainerSelect('', '');
 
+    if (!isEdit && Utils.isOnline()) {
+        fetch(`api/members.php?action=next_code&gender=${encodeURIComponent(currentGender)}`)
+            .then(res => res.json())
+            .then(d => {
+                const el = document.getElementById('memberCode');
+                const idEl = document.getElementById('memberId');
+                if (el && (!idEl || !idEl.value) && !el.value.trim() && d && d.success && d.next_code) {
+                    el.value = d.next_code;
+                }
+            })
+            .catch(() => { /* keep placeholder if suggestion lookup fails */ });
+    }
+
     const form = document.getElementById('memberForm');
     form.addEventListener('submit', function (e) {
         e.preventDefault();
@@ -1745,7 +1786,19 @@ function populateMembershipTypeOptions(selectedValue) {
 function saveMember() {
     const profileImageInput = document.getElementById('profileImage');
     const hasImage = profileImageInput && profileImageInput.files.length > 0;
-    const memberCodeValue = document.getElementById('memberCode')?.value || '';
+    const memberIdValue = document.getElementById('memberId')?.value || '';
+    const memberCodeInput = document.getElementById('memberCode');
+    let memberCodeValue = memberCodeInput?.value || '';
+
+    if (!memberIdValue) {
+        const check = validateMemberCodeForGender(memberCodeValue, currentGender);
+        if (!check.valid) {
+            Utils.showNotification(check.message, 'error');
+            return;
+        }
+        memberCodeValue = check.code;
+        if (memberCodeInput) memberCodeInput.value = memberCodeValue;
+    }
 
     if (hasImage && !Utils.isOnline()) {
         Utils.showNotification('Reconnect before attaching a new photo. Offline member saves are text-only.', 'warning');
@@ -1923,7 +1976,7 @@ function editMember(id) {
         .then(res => res.json())
         .then(data => {
             if (data.success) {
-                showAddMemberForm();
+                showAddMemberForm({ isEdit: true });
                 const m = data.data;
                 document.getElementById('memberId').value = m.id;
                 document.getElementById('memberCode').value = m.member_code;
@@ -6800,7 +6853,7 @@ function seedMemberResolutionForm(item, liveRecord, base = 'queued') {
     setCurrentGender(resolvedGender);
 
     closeMemberModal();
-    showAddMemberForm();
+    showAddMemberForm({ isEdit: true });
 
     document.querySelector('#memberModal .modal-header h2').textContent = base === 'current' ? 'Review Member Merge' : 'Resolve Member Conflict';
     document.getElementById('memberResolutionItemId').value = String(item.id || '');
@@ -8216,7 +8269,7 @@ function showApproveRegistration(id) {
                         ${r.cnic ? '<br>CNIC: ' + escapeHtml(r.cnic) : ''}${r.address ? '<br>' + escapeHtml(r.address) : ''}
                     </div>
                     <div class="form-group"><label>Side (which section)</label><select id="ar_side"><option value="men" ${r.gender !== 'women' ? 'selected' : ''}>Men</option><option value="women" ${r.gender === 'women' ? 'selected' : ''}>Women</option></select></div>
-                    <div class="form-group"><label>Member code / serial *</label><input type="text" id="ar_code" required placeholder="Loading suggestion…"></div>
+                    <div class="form-group"><label>Member code / serial *</label><input type="text" id="ar_code" required placeholder="Loading suggestion…"><small id="ar_code_hint">${r.gender === 'women' ? 'Female codes start with <strong>F</strong> (e.g. F8765).' : 'Male codes start with <strong>M</strong> (e.g. M8765).'}</small></div>
                     <div class="form-group"><label>Join date</label><input type="date" id="ar_join" value="${today}"></div>
                     <div class="form-group"><label>Admission fee</label><input type="number" id="ar_admission" min="0" step="any" value="0"></div>
                     <div class="form-group"><label>Monthly fee</label><input type="number" id="ar_monthly" min="0" step="any" value="0"></div>
@@ -8233,20 +8286,49 @@ function showApproveRegistration(id) {
             </div>
         </div>`;
     document.body.insertAdjacentHTML('beforeend', html);
-    fetch('api/registrations.php?action=next_code').then(res => res.json()).then(d => {
-        const el = document.getElementById('ar_code');
-        if (el && d && d.success) { el.value = d.next_code; el.placeholder = ''; }
-    }).catch(() => { const el = document.getElementById('ar_code'); if (el) el.placeholder = 'Enter a code'; });
+    const loadSuggestedRegCode = (side, forceReplace = false) => {
+        const prefix = side === 'women' ? 'F' : 'M';
+        const hint = document.getElementById('ar_code_hint');
+        if (hint) {
+            hint.innerHTML = side === 'women'
+                ? 'Female codes start with <strong>F</strong> (e.g. F8765).'
+                : 'Male codes start with <strong>M</strong> (e.g. M8765).';
+        }
+        fetch(`api/registrations.php?action=next_code&gender=${encodeURIComponent(side)}`).then(res => res.json()).then(d => {
+            const el = document.getElementById('ar_code');
+            if (el && d && d.success) {
+                if (forceReplace || !el.value.trim() || /^[MF]\d+$/i.test(el.value.trim())) {
+                    el.value = d.next_code;
+                }
+                el.placeholder = `Example: ${prefix}8765`;
+            }
+        }).catch(() => {
+            const el = document.getElementById('ar_code');
+            if (el) el.placeholder = `Example: ${prefix}8765`;
+        });
+    };
+    const initialSide = document.getElementById('ar_side')?.value || 'men';
+    loadSuggestedRegCode(initialSide, true);
+    document.getElementById('ar_side')?.addEventListener('change', function () {
+        loadSuggestedRegCode(this.value || 'men', true);
+    });
     document.getElementById('approveRegForm')?.addEventListener('submit', function (e) { e.preventDefault(); saveApproveRegistration(); });
 }
 
 function closeApproveRegModal() { document.getElementById('approveRegModal')?.remove(); }
 
 function saveApproveRegistration() {
+    const side = document.getElementById('ar_side')?.value || 'men';
+    const rawCode = document.getElementById('ar_code')?.value?.trim();
+    const check = validateMemberCodeForGender(rawCode, side);
+    if (!check.valid) { Utils.showNotification(check.message, 'error'); return; }
+    const arCodeInput = document.getElementById('ar_code');
+    if (arCodeInput) arCodeInput.value = check.code;
+
     const payload = {
         id: document.getElementById('ar_id')?.value,
-        gender: document.getElementById('ar_side')?.value || 'men',
-        member_code: document.getElementById('ar_code')?.value?.trim(),
+        gender: side,
+        member_code: check.code,
         join_date: document.getElementById('ar_join')?.value,
         admission_fee: document.getElementById('ar_admission')?.value || 0,
         monthly_fee: document.getElementById('ar_monthly')?.value || 0,

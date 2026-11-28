@@ -15,6 +15,32 @@ class Member {
     private $hasPtfFee;
     private $hasAssignedTrainerId;
 
+    /**
+     * Normalize and validate a newly assigned member code against gender rules:
+     * Male codes must start with 'M' (e.g. M8765) and Female codes with 'F' (e.g. F8765).
+     * Purely numeric input (e.g. "8765") is automatically prefixed with M or F.
+     */
+    public static function normalizeCodeForGender(string $code, string $gender): string {
+        $normalizedGender = ($gender === 'women') ? 'women' : 'men';
+        $prefix = ($normalizedGender === 'women') ? 'F' : 'M';
+        $label = ($normalizedGender === 'women') ? 'Female' : 'Male';
+        $trimmed = strtoupper(trim($code));
+
+        if ($trimmed === '') {
+            throw new InvalidArgumentException('Member code is required.');
+        }
+
+        if (preg_match('/^\d+$/', $trimmed)) {
+            return $prefix . $trimmed;
+        }
+
+        if (!preg_match('/^' . $prefix . '[A-Z0-9_-]+$/', $trimmed)) {
+            throw new InvalidArgumentException("{$label} member code must start with {$prefix} (e.g. {$prefix}8765).");
+        }
+
+        return $trimmed;
+    }
+
     public static function getStatusCaseExpression(string $joinDateExpression = 'join_date', string $attendanceTable = '', string $memberIdExpression = 'id', string $statusExpression = 'status', string $forceActiveExpression = 'status_force_active'): string {
         $attendanceRule = '';
         if ($attendanceTable !== '') {

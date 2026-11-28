@@ -129,7 +129,12 @@ try {
         case 'next_code':
             AuthHelper::requireAdminOrStaff();
             AuthHelper::ensureAdminAction('Only admin can approve members');
-            echo json_encode(['success' => true, 'next_code' => $registrations->suggestNextMemberCode()]);
+            $reqGender = strtolower(trim((string)($_GET['gender'] ?? 'men'))) === 'women' ? 'women' : 'men';
+            echo json_encode([
+                'success' => true,
+                'gender' => $reqGender,
+                'next_code' => $registrations->suggestNextMemberCode($reqGender)
+            ]);
             break;
 
         // ---- ADMIN: approve (create member + first payment) -----------------
@@ -175,6 +180,13 @@ try {
             if ($memberCode === '') {
                 http_response_code(400);
                 echo json_encode(['success' => false, 'message' => 'Member code is required']);
+                exit;
+            }
+            try {
+                $memberCode = Member::normalizeCodeForGender($memberCode, $gender);
+            } catch (InvalidArgumentException $e) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'message' => $e->getMessage()]);
                 exit;
             }
 

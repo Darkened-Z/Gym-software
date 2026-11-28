@@ -243,29 +243,35 @@ class MemberRegistration {
         return $stmt->execute() && $stmt->rowCount() > 0;
     }
 
-    /** Suggest the next free member code by scanning both gender tables. */
-    public function suggestNextMemberCode(): string {
+    /** Suggest the next free member code for a gender ('M...' for men, 'F...' for women). */
+    public function suggestNextMemberCode(?string $gender = null): string {
+        $g = ($gender === 'women') ? 'women' : 'men';
+        $prefix = ($g === 'women') ? 'F' : 'M';
         $max = 0;
-        foreach (['men', 'women'] as $g) {
-            try {
-                $rows = $this->conn->query("SELECT member_code FROM members_{$g}")->fetchAll(PDO::FETCH_COLUMN) ?: [];
-                foreach ($rows as $code) {
-                    if (preg_match('/(\d+)/', (string)$code, $m)) {
-                        $n = (int)$m[1];
-                        if ($n > $max) {
-                            $max = $n;
-                        }
+
+        try {
+            $rows = $this->conn->query("SELECT member_code FROM members_{$g}")->fetchAll(PDO::FETCH_COLUMN) ?: [];
+            foreach ($rows as $code) {
+                $codeStr = trim((string)$code);
+                if (preg_match('/^' . $prefix . '(\d+)$/i', $codeStr, $m) || preg_match('/(\d+)/', $codeStr, $m)) {
+                    $n = (int)$m[1];
+                    if ($n > $max) {
+                        $max = $n;
                     }
                 }
-            } catch (Throwable $e) {
-                // table may not exist yet on a brand-new install — ignore
             }
+        } catch (Throwable $e) {
+            // table may not exist yet on a brand-new install — ignore
         }
-        // Also avoid colliding with codes already handed out to approved requests.
+
+        // Also avoid colliding with codes already handed out to approved requests for this gender.
         try {
-            $rows = $this->conn->query("SELECT assigned_member_code FROM {$this->table} WHERE assigned_member_code IS NOT NULL")->fetchAll(PDO::FETCH_COLUMN) ?: [];
+            $stmt = $this->conn->prepare("SELECT assigned_member_code FROM {$this->table} WHERE gender = :g AND assigned_member_code IS NOT NULL");
+            $stmt->execute([':g' => $g]);
+            $rows = $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
             foreach ($rows as $code) {
-                if (preg_match('/(\d+)/', (string)$code, $m)) {
+                $codeStr = trim((string)$code);
+                if (preg_match('/^' . $prefix . '(\d+)$/i', $codeStr, $m) || preg_match('/(\d+)/', $codeStr, $m)) {
                     $n = (int)$m[1];
                     if ($n > $max) {
                         $max = $n;
@@ -274,6 +280,26 @@ class MemberRegistration {
             }
         } catch (Throwable $e) {
         }
-        return (string)($max + 1);
+
+        $candidateNum = $max + 1;
+        while (true) {
+            $candidate = $prefix . $candidateNum;
+            $taken = false;
+            foreach (['men', 'women'] as $tblG) {
+                try {
+                    $chk = $this->conn->prepare("SELECT 1 FROM members_{$tblG} WHERE member_code = :c LIMIT 1");
+                    $chk->execute([':c' => $candidate]);
+                    if ($chk->fetchColumn()) {
+                        $taken = true;
+                        break;
+                    }
+                } catch (Throwable $e) {
+                }
+            }
+            if (!$taken) {
+                return $candidate;
+            }
+            $candidateNum++;
+        }
     }
 }
