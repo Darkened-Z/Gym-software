@@ -5,9 +5,27 @@
 
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../app/helpers/AuthHelper.php';
 require_once __DIR__ . '/../app/services/AttendanceWriteService.php';
 
+if (session_status() === PHP_SESSION_NONE) {
+    @session_start();
+}
+$sessionRole = $_SESSION['role'] ?? null;
+$sessionMemberId = (int)($_SESSION['member_id'] ?? 0);
+$sessionMemberGender = (($_SESSION['member_gender'] ?? 'men') === 'women') ? 'women' : 'men';
+$allowedStaffSection = AuthHelper::allowedSection();
+if (session_status() === PHP_SESSION_ACTIVE) {
+    session_write_close();
+}
+
 header('Content-Type: application/json');
+
+if (!in_array($sessionRole, ['admin', 'staff', 'member'], true)) {
+    http_response_code(401);
+    echo json_encode(['success' => false, 'message' => 'Unauthorized. Please sign in.']);
+    exit;
+}
 
 $method = $_SERVER['REQUEST_METHOD'];
 $action = $_GET['action'] ?? '';
@@ -27,6 +45,18 @@ try {
             $data = json_decode(file_get_contents('php://input'), true) ?: [];
             $memberId = (int)($data['member_id'] ?? 0);
             $gender = in_array(($data['gender'] ?? 'men'), ['men', 'women'], true) ? $data['gender'] : 'men';
+
+            if ($sessionRole === 'member') {
+                if ($memberId !== $sessionMemberId || $gender !== $sessionMemberGender) {
+                    http_response_code(403);
+                    echo json_encode(['success' => false, 'message' => 'Access denied: you can only check in your own account.']);
+                    break;
+                }
+            } elseif (($allowedStaffSection === 'men' || $allowedStaffSection === 'women') && $gender !== $allowedStaffSection) {
+                http_response_code(403);
+                echo json_encode(['success' => false, 'message' => 'Access denied for this section.']);
+                break;
+            }
 
             error_log("Attendance check-in attempt: member_id={$memberId}, gender={$gender}");
 
@@ -91,6 +121,27 @@ try {
             if ($attendanceId <= 0) {
                 http_response_code(400);
                 echo json_encode(['success' => false, 'message' => 'Attendance ID required']);
+                break;
+            }
+
+            if ($sessionRole === 'member') {
+                if ($gender !== $sessionMemberGender || $sessionMemberId <= 0) {
+                    http_response_code(403);
+                    echo json_encode(['success' => false, 'message' => 'Access denied: you can only check out your own account.']);
+                    break;
+                }
+                $ownStmt = $db->prepare("SELECT member_id FROM attendance_{$gender} WHERE id = :aid LIMIT 1");
+                $ownStmt->bindValue(':aid', $attendanceId, PDO::PARAM_INT);
+                $ownStmt->execute();
+                $ownRow = $ownStmt->fetch(PDO::FETCH_ASSOC);
+                if ($ownRow && (int)$ownRow['member_id'] !== $sessionMemberId) {
+                    http_response_code(403);
+                    echo json_encode(['success' => false, 'message' => 'Access denied: you can only check out your own account.']);
+                    break;
+                }
+            } elseif (($allowedStaffSection === 'men' || $allowedStaffSection === 'women') && $gender !== $allowedStaffSection) {
+                http_response_code(403);
+                echo json_encode(['success' => false, 'message' => 'Access denied for this section.']);
                 break;
             }
 

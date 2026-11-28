@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'gym-shell-v26';
+const SHELL_CACHE = 'gym-shell-v27';
 const DATA_CACHE = 'gym-data-v1';
 const SHELL_ASSETS = [
     '/',
@@ -9,9 +9,9 @@ const SHELL_ASSETS = [
     '/trainer-portal.html',
     '/manifest.webmanifest',
     '/assets/css/style.css?v=7',
-    '/assets/css/brand.css?v=27',
+    '/assets/css/brand.css?v=28',
     '/assets/css/admin-dashboard.css?v=10',
-    '/assets/css/member-profile.css?v=8',
+    '/assets/css/member-profile.css?v=9',
     '/assets/css/pwa.css',
     '/assets/js/utils.js?v=7',
     '/assets/js/offline-state.js?v=2',
@@ -19,7 +19,7 @@ const SHELL_ASSETS = [
     '/assets/js/social-icons.js?v=1',
     '/assets/js/auth.js?v=11',
     '/assets/js/admin-dashboard.js?v=41',
-    '/assets/js/member-profile.js?v=14',
+    '/assets/js/member-profile.js?v=15',
     '/assets/js/coach-ai.js?v=2',
     '/assets/css/fit-app.css?v=2',
     '/assets/css/coaching.css?v=1',

@@ -4,76 +4,66 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Member Profile — Men</title>
+    <title>Member Portal — Men</title>
     <meta name="theme-color" content="#0d0d0d">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <link rel="manifest" href="manifest.php">
     <link rel="icon" type="image/svg+xml" href="assets/icons/gym-icon.svg">
     <link rel="apple-touch-icon" href="assets/icons/gym-icon-192.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="assets/css/member-profile.css?v=8">
+    <link rel="stylesheet" href="assets/css/member-profile.css?v=9">
     <link rel="stylesheet" href="assets/css/pwa.css">
-    <style>
-        .btn {
-            background: var(--primary-color);
-            color: white;
-            padding: 12px 20px;
-            border-radius: 8px;
-            cursor: pointer;
-            font-weight: bold;
-            transition: 0.3s;
-            border: none;
-        }
-
-        .btn:hover {
-            opacity: 0.9;
-        }
-    </style>
-    <link rel="stylesheet" href="assets/css/brand.css?v=27">
+    <link rel="stylesheet" href="assets/css/brand.css?v=28">
     <link rel="stylesheet" href="assets/css/coaching.css?v=1">
 </head>
 
 <body>
+    <header class="mp-topbar">
+        <div class="mp-topbar-inner">
+            <div class="mp-brand">
+                <img src="assets/images/bhatti-logo.png" onerror="this.src='assets/icons/gym-icon.svg'" alt="Bhatti Gym" class="brand-sidebar-logo mp-brand-logo">
+                <div class="mp-brand-meta">
+                    <span class="gym-brand-name mp-brand-title">Bhatti Gym</span>
+                    <span class="mp-role-pill" id="mpPortalRoleBadge">Member Portal</span>
+                </div>
+            </div>
 
-    <!-- Lookup -->
-    <div class="lookup-bar">
-        <div class="lookup-container" style="flex-wrap: wrap; align-items: center;">
-            <input id="memberCodeInput" class="lookup-input" placeholder="Enter member code" autofocus autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="go" inputmode="text">
-            <button id="lookupBtn" class="btn">Open Profile</button>
-            <button class="btn btn-danger" onclick="logoutMemberProfile()">Logout</button>
+            <!-- Front-desk / Admin lookup controls (hidden & removed for logged-in members) -->
+            <div class="mp-lookup-controls" id="mpLookupControls" style="display: none;">
+                <a href="admin-dashboard.html" class="btn btn-secondary mp-back-btn">
+                    <i class="fa-solid fa-arrow-left"></i> <span>Dashboard</span>
+                </a>
+                <input id="memberCodeInput" class="lookup-input mp-lookup-input" placeholder="Member code (e.g. M9756)" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="go" inputmode="text">
+                <button id="lookupBtn" class="btn btn-primary mp-lookup-btn">Open</button>
+            </div>
+
+            <div class="mp-topbar-actions">
+                <button class="btn btn-danger mp-logout-btn" id="mpLogoutBtn" onclick="logoutMemberProfile()">
+                    <i class="fa-solid fa-right-from-bracket"></i> <span>Logout</span>
+                </button>
+            </div>
         </div>
-    </div>
+    </header>
 
-    <!-- Profile -->
-    <div class="member-content">
+    <main class="member-content mp-content">
         <div id="memberContent">
-            <div class="loading">Search for a member to open the profile.</div>
+            <div class="mp-loading-state">
+                <i class="fa-solid fa-spinner fa-spin"></i>
+                <span>Loading profile…</span>
+            </div>
         </div>
-    </div>
+    </main>
 
+    <script>
+        window.MEMBER_GENDER = 'men';
+    </script>
     <script src="assets/js/branding.js?v=3"></script>
     <script src="assets/js/utils.js?v=7"></script>
     <script src="assets/js/offline-state.js?v=2"></script>
     <script src="assets/js/pwa.js?v=4"></script>
     <script src="assets/js/coach-ai.js?v=2"></script>
     <script src="assets/js/coaching.js?v=1"></script>
-    <script src="assets/js/member-profile.js?v=14"></script>
-
-    <script>
-        window.MEMBER_GENDER = 'men';
-
-        document.addEventListener("DOMContentLoaded", () => {
-            if (!Utils.isOnline()) return;
-            fetch('api/auth.php?action=check')
-                .then(r => r.json())
-                .then(data => {
-                    if (data.authenticated && data.role === 'member' && data.gender === 'men') {
-                        loadMemberProfile(data.member_code);
-                    }
-                });
-        });
-    </script>
-
+    <script src="assets/js/member-profile.js?v=15"></script>
 </body>
 
 </html>

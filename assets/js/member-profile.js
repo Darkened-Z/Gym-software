@@ -1,27 +1,55 @@
 /**
  * Member Profile JavaScript
+ * Enforces role-scoped access (members see strictly their own profile;
+ * admin/staff get front-desk lookup) and renders the Bento portal layout.
  */
 
-document.addEventListener('DOMContentLoaded', function () {
+let currentViewerAuth = null;
+let currentMemberData = null;
+let allMemberPayments = [];
+let currentPaymentPage = 1;
+const PAYMENTS_PER_PAGE = 10;
+
+function escapeProfileHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[ch]));
+}
+
+function isMemberViewer() {
+    return currentViewerAuth && currentViewerAuth.role === 'member';
+}
+
+document.addEventListener('DOMContentLoaded', async function () {
+    const lookupControls = document.getElementById('mpLookupControls');
     const lookupBtn = document.getElementById('lookupBtn');
     const lookupInput = document.getElementById('memberCodeInput');
+    const roleBadge = document.getElementById('mpPortalRoleBadge');
+    const contentDiv = document.getElementById('memberContent');
 
-    if (lookupBtn) {
-        lookupBtn.addEventListener('click', handleLookup);
-    }
-
-    if (lookupInput) {
-        lookupInput.setAttribute('autocomplete', 'off');
-        lookupInput.setAttribute('spellcheck', 'false');
-        lookupInput.setAttribute('autocapitalize', 'characters');
-        lookupInput.setAttribute('enterkeyhint', 'go');
-        lookupInput.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                handleLookup();
-            }
-        });
-    }
+    const bindStaffLookupControls = () => {
+        if (lookupControls) lookupControls.style.display = 'flex';
+        if (roleBadge) roleBadge.textContent = 'Front Desk';
+        if (lookupBtn) {
+            lookupBtn.addEventListener('click', handleLookup);
+        }
+        if (lookupInput) {
+            lookupInput.setAttribute('autocomplete', 'off');
+            lookupInput.setAttribute('spellcheck', 'false');
+            lookupInput.setAttribute('autocapitalize', 'characters');
+            lookupInput.setAttribute('enterkeyhint', 'go');
+            lookupInput.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleLookup();
+                }
+            });
+        }
+    };
 
     window.addEventListener('attendance-outbox:flush-end', event => {
         const detail = event?.detail || {};
@@ -33,18 +61,89 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // If a member code is provided in the URL, auto-load that profile (view-only, no auto check-in)
-    try {
-        const params = new URLSearchParams(window.location.search);
-        const codeFromUrl = params.get('code');
-        if (codeFromUrl) {
-            if (lookupInput) {
-                lookupInput.value = codeFromUrl;
+    if (Utils.isOnline()) {
+        try {
+            const authRes = await fetch('api/auth.php?action=check', { cache: 'no-store' });
+            const auth = await authRes.json();
+            if (!auth || !auth.authenticated) {
+                window.location.replace('index.html');
+                return;
             }
+            currentViewerAuth = auth;
+
+            if (auth.role === 'member') {
+                // Members can NEVER search or switch to other member profiles.
+                if (lookupControls) lookupControls.remove();
+                if (roleBadge) roleBadge.textContent = 'Member Portal';
+
+                if (auth.gender && window.MEMBER_GENDER && auth.gender !== window.MEMBER_GENDER) {
+                    window.location.replace(`member-profile-${auth.gender}.html`);
+                    return;
+                }
+
+                // Scrub mismatched ?code= query param if someone edited the URL.
+                try {
+                    const url = new URL(window.location.href);
+                    const qCode = url.searchParams.get('code');
+                    if (qCode && qCode.trim().toLowerCase() !== String(auth.member_code || '').trim().toLowerCase()) {
+                        url.searchParams.delete('code');
+                        window.history.replaceState({}, '', url.toString());
+                    }
+                } catch (_) {}
+
+                pruneMemberSnapshotsExcept(auth.member_code);
+                loadMemberProfile(auth.member_code);
+                return;
+            }
+
+            if (auth.role === 'admin' || auth.role === 'staff') {
+                bindStaffLookupControls();
+                const params = new URLSearchParams(window.location.search);
+                const codeFromUrl = (params.get('code') || '').trim();
+                if (codeFromUrl) {
+                    if (lookupInput) lookupInput.value = codeFromUrl;
+                    loadMemberProfile(codeFromUrl);
+                } else if (contentDiv) {
+                    contentDiv.innerHTML = `
+                        <div class="mp-empty-prompt">
+                            <i class="fa-solid fa-id-card"></i>
+                            <strong style="color: var(--text-primary); font-size: 1.05rem;">Front-Desk Member Lookup</strong>
+                            <span>Enter a member code in the bar above to open their profile, payment receipts, and attendance.</span>
+                        </div>
+                    `;
+                    focusLookupInput();
+                }
+                return;
+            }
+
+            window.location.replace('index.html');
+            return;
+        } catch (err) {
+            console.warn('Auth check failed, trying offline fallback:', err);
+        }
+    }
+
+    // Offline fallback using last verified session state
+    const lastRole = sessionStorage.getItem('gym_last_role');
+    const lastCode = sessionStorage.getItem('gym_last_member_code');
+    const lastGender = sessionStorage.getItem('gym_last_gender') || window.MEMBER_GENDER || 'men';
+
+    if (lastRole === 'member' && lastCode) {
+        if (lookupControls) lookupControls.remove();
+        if (roleBadge) roleBadge.textContent = 'Member Portal';
+        currentViewerAuth = { authenticated: true, role: 'member', member_code: lastCode, gender: lastGender };
+        loadMemberProfile(lastCode);
+    } else if (lastRole === 'admin' || lastRole === 'staff') {
+        currentViewerAuth = { authenticated: true, role: lastRole };
+        bindStaffLookupControls();
+        const params = new URLSearchParams(window.location.search);
+        const codeFromUrl = (params.get('code') || '').trim();
+        if (codeFromUrl) {
+            if (lookupInput) lookupInput.value = codeFromUrl;
             loadMemberProfile(codeFromUrl);
         }
-    } catch (e) {
-        console.warn('Unable to parse URL params for member profile:', e);
+    } else {
+        window.location.replace('index.html');
     }
 });
 
@@ -58,6 +157,8 @@ const MEMBER_PROFILE_PUBLIC_FIELDS = [
     'member_code',
     'name',
     'membership_type',
+    'monthly_fee',
+    'ptf_fee',
     'join_date',
     'status',
     'calculated_status',
@@ -81,6 +182,7 @@ function getLookupInput() {
 }
 
 function focusLookupInput(options = {}) {
+    if (isMemberViewer()) return;
     const input = getLookupInput();
     if (!input) return;
 
@@ -88,13 +190,9 @@ function focusLookupInput(options = {}) {
     const select = Boolean(options.select);
 
     requestAnimationFrame(() => {
-        if (clear) {
-            input.value = '';
-        }
+        if (clear) input.value = '';
         input.focus();
-        if (select && input.value) {
-            input.select();
-        }
+        if (select && input.value) input.select();
     });
 }
 
@@ -128,11 +226,7 @@ function writeMemberProfileSnapshotStore(entries) {
                 source: normalized.source || 'live'
             });
         });
-        try {
-            window.localStorage.removeItem(MEMBER_PROFILE_SNAPSHOT_STORAGE_KEY);
-        } catch (error) {
-            // Ignore legacy cleanup failures.
-        }
+        try { window.localStorage.removeItem(MEMBER_PROFILE_SNAPSHOT_STORAGE_KEY); } catch (_) {}
         return;
     }
 
@@ -147,11 +241,7 @@ function clearMemberProfileSnapshotStore() {
     const offlineState = getOfflineStateApi();
     if (offlineState && typeof offlineState.clearSnapshots === 'function') {
         offlineState.clearSnapshots(MEMBER_PROFILE_SNAPSHOT_MODULE);
-        try {
-            window.localStorage.removeItem(MEMBER_PROFILE_SNAPSHOT_STORAGE_KEY);
-        } catch (error) {
-            // Ignore legacy cleanup failures.
-        }
+        try { window.localStorage.removeItem(MEMBER_PROFILE_SNAPSHOT_STORAGE_KEY); } catch (_) {}
         return;
     }
 
@@ -159,6 +249,22 @@ function clearMemberProfileSnapshotStore() {
         window.localStorage.removeItem(MEMBER_PROFILE_SNAPSHOT_STORAGE_KEY);
     } catch (error) {
         console.warn('Unable to clear member profile snapshot cache:', error);
+    }
+}
+
+function pruneMemberSnapshotsExcept(allowedCode) {
+    const target = String(allowedCode || '').trim().toLowerCase();
+    if (!target) {
+        clearMemberProfileSnapshotStore();
+        return;
+    }
+    const existing = parseMemberProfileSnapshotStore();
+    const filtered = existing.filter(e => {
+        const code = String(e?.member_code || e?.profile?.member_code || '').trim().toLowerCase();
+        return code === target;
+    });
+    if (filtered.length !== existing.length) {
+        writeMemberProfileSnapshotStore(filtered);
     }
 }
 
@@ -227,8 +333,12 @@ function getMemberProfileSnapshots() {
 function persistMemberProfileSnapshot(data, source = 'live') {
     const member = data?.profile || data?.data || null;
     if (!member || !member.id || !member.member_code) return null;
-    const renewalStatus = getRenewalStatus();
 
+    if (isMemberViewer()) {
+        pruneMemberSnapshotsExcept(member.member_code);
+    }
+
+    const renewalStatus = getRenewalStatus();
     const snapshot = normalizeMemberProfileSnapshot({
         member_code: member.member_code,
         gender: data.gender,
@@ -261,6 +371,10 @@ function persistMemberProfileSnapshot(data, source = 'live') {
 function getCachedMemberProfile(memberCode) {
     const normalizedCode = String(memberCode || '').trim().toLowerCase();
     if (!normalizedCode) return null;
+
+    if (isMemberViewer() && normalizedCode !== String(currentViewerAuth.member_code || '').trim().toLowerCase()) {
+        return null;
+    }
 
     const offlineState = getOfflineStateApi();
     if (offlineState && typeof offlineState.getSnapshot === 'function') {
@@ -308,7 +422,9 @@ function redactMemberProfileForOffline(member) {
         ...redacted,
         member_code: String(redacted.member_code || '').trim(),
         name: redacted.name || '',
-        membership_type: redacted.membership_type || 'Basic',
+        membership_type: redacted.membership_type || 'Monthly',
+        monthly_fee: Number(redacted.monthly_fee || 0),
+        ptf_fee: Number(redacted.ptf_fee || 0),
         join_date: redacted.join_date || null,
         status: redacted.status || 'active',
         calculated_status: redacted.calculated_status || redacted.status || 'active',
@@ -342,22 +458,23 @@ function renderMemberHistoryNotice(title, message) {
 }
 
 async function fetchMemberProfile(memberCode) {
-    const res = await fetch(`api/member-profile.php?code=${encodeURIComponent(memberCode)}`);
+    const res = await fetch(`api/member-profile.php?code=${encodeURIComponent(memberCode)}`, { cache: 'no-store' });
     const text = await res.text();
 
+    let parsed = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch (_) {}
+
+    if (res.status === 401) {
+        window.location.replace('index.html');
+        throw new Error('Unauthorized');
+    }
     if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${text.substring(0, 200)}`);
+        throw new Error(parsed?.message || `HTTP ${res.status}: ${text.substring(0, 200)}`);
     }
-
-    if (!text) {
-        throw new Error('Empty response from server');
+    if (!parsed) {
+        throw new Error('Invalid response from server');
     }
-
-    try {
-        return JSON.parse(text);
-    } catch (e) {
-        throw new Error('Invalid JSON response: ' + text.substring(0, 100));
-    }
+    return parsed;
 }
 
 function buildSnapshotProfileData(snapshot) {
@@ -393,6 +510,8 @@ function getMemberProfileErrorMessage(error, fallbackPrefix) {
 }
 
 async function handleLookup() {
+    if (isMemberViewer()) return;
+
     const lookupInput = getLookupInput();
     const memberCode = lookupInput ? lookupInput.value.trim() : '';
 
@@ -412,51 +531,34 @@ async function handleLookup() {
     const memberId = member.id;
     const memberGender = loadedProfile.gender;
 
-    console.log('Member found:', { memberId, memberGender, memberCode: member.member_code, snapshot: Boolean(loadedProfile.is_snapshot) });
-
     if (!memberId || !memberGender) {
-        console.error('Invalid member data:', { memberId, memberGender });
         Utils.showNotification('Invalid member data', 'error');
         focusLookupInput({ select: true });
         return;
     }
 
-    // Check in attendance FIRST (same as admin check-in)
-    console.log('Attempting check-in:', { memberId, gender: memberGender });
+    // Front-desk lookup records attendance check-in on scan/lookup
     try {
-        const attendancePayload = {
-            member_id: memberId,
-            gender: memberGender
-        };
+        const attendancePayload = { member_id: memberId, gender: memberGender };
 
         const submitCheckIn = window.AttendanceOutbox && typeof window.AttendanceOutbox.submitCheckIn === 'function'
             ? window.AttendanceOutbox.submitCheckIn(attendancePayload)
             : fetch('api/attendance-checkin.php?action=checkin', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(attendancePayload)
             }).then(async res => {
                 const text = await res.text();
                 if (!res.ok) {
-                    try {
-                        return JSON.parse(text);
-                    } catch {
-                        throw new Error('Network error: ' + text.substring(0, 100));
-                    }
+                    try { return JSON.parse(text); } catch { throw new Error('Network error: ' + text.substring(0, 100)); }
                 }
                 return text ? JSON.parse(text) : { success: false, message: 'Empty response' };
             });
 
         const result = await submitCheckIn;
-
-        console.log('Check-in response:', result);
         if (result.queued) {
             Utils.showNotification('Check-in saved offline. It will replay automatically when the connection returns.', 'warning');
-            if (window.AttendanceOutbox) {
-                window.AttendanceOutbox.refreshPanels();
-            }
+            if (window.AttendanceOutbox) window.AttendanceOutbox.refreshPanels();
             focusLookupInput({ clear: true });
             return;
         }
@@ -464,19 +566,15 @@ async function handleLookup() {
         if (result.success) {
             Utils.showNotification('Member checked in successfully.', 'success');
             focusLookupInput({ clear: true });
-            // Now load the profile after successful check-in
             loadMemberProfile(memberCode);
         } else {
-            console.warn('Check-in failed:', result.message);
-            // Even if check-in fails (e.g., already checked in), still load the profile
-            Utils.showNotification(result.message || 'Profile opened, but check-in status is unclear.', 'info');
+            Utils.showNotification(result.message || 'Profile opened.', 'info');
             focusLookupInput({ clear: true });
             loadMemberProfile(memberCode);
         }
     } catch (error) {
         console.error('Check-in error:', error);
-        // Even if check-in fails, still load the profile
-        Utils.showNotification('Check-in had an issue. Opening profile anyway.', 'error');
+        Utils.showNotification('Profile opened (check-in had an issue).', 'warning');
         focusLookupInput({ clear: true });
         loadMemberProfile(memberCode);
     }
@@ -484,11 +582,17 @@ async function handleLookup() {
 
 async function loadMemberProfile(searchTerm) {
     const contentDiv = document.getElementById('memberContent');
-    contentDiv.innerHTML = '<div class="loading">Opening member profile...</div>';
+    contentDiv.innerHTML = '<div class="mp-loading-state"><i class="fa-solid fa-spinner fa-spin"></i><span>Loading profile…</span></div>';
 
     const memberCode = String(searchTerm || '').trim();
     if (!memberCode) {
-        contentDiv.innerHTML = '<div class="error">Please enter member code.</div>';
+        contentDiv.innerHTML = '<div class="error">Please enter a member code.</div>';
+        return null;
+    }
+
+    // Strict client-side guard: logged-in members can never request another code.
+    if (isMemberViewer() && memberCode.toLowerCase() !== String(currentViewerAuth.member_code || '').trim().toLowerCase()) {
+        contentDiv.innerHTML = '<div class="error">Access denied: you can only view your own profile.</div>';
         return null;
     }
 
@@ -498,7 +602,7 @@ async function loadMemberProfile(searchTerm) {
             const snapshotData = buildSnapshotProfileData(cachedSnapshot);
             if (snapshotData) {
                 renderMemberProfile(snapshotData);
-                Utils.showNotification('Showing a cached, read-only profile for this recently used member.', 'warning');
+                Utils.showNotification('Showing a cached, read-only profile.', 'warning');
                 focusLookupInputAfterRender(true);
                 return snapshotData;
             }
@@ -508,13 +612,12 @@ async function loadMemberProfile(searchTerm) {
         Utils.renderOfflineNotice(
             contentDiv,
             'Member profile offline',
-            `Offline lookup only works for recently used members that were already cached on this device. The view is read-only and only stores redacted profile fields.${renewalStatus && renewalStatus.status !== 'fresh' ? ' ' + renewalStatus.message : ''}`
+            `Offline view only works for a profile already opened on this device.${renewalStatus && renewalStatus.status !== 'fresh' ? ' ' + renewalStatus.message : ''}`
         );
         focusLookupInput({ select: true });
         return null;
     }
 
-    // Load profile directly by exact member code
     try {
         const data = await fetchMemberProfile(memberCode);
         if (data && data.success) {
@@ -528,7 +631,7 @@ async function loadMemberProfile(searchTerm) {
             return data;
         }
 
-        contentDiv.innerHTML = `<div class="error">${data?.message || 'Member not found'}</div>`;
+        contentDiv.innerHTML = `<div class="error">${escapeProfileHtml(data?.message || 'Member not found')}</div>`;
         Utils.showNotification(data?.message || 'Member not found.', 'error');
         focusLookupInput({ select: true });
         return null;
@@ -547,7 +650,7 @@ async function loadMemberProfile(searchTerm) {
         }
 
         const message = getMemberProfileErrorMessage(err, 'Could not open member profile');
-        contentDiv.innerHTML = `<div class="error">${message}</div>`;
+        contentDiv.innerHTML = `<div class="error">${escapeProfileHtml(message)}</div>`;
         Utils.showNotification(message, 'error');
         focusLookupInput({ select: true });
         return null;
@@ -561,35 +664,30 @@ function loadMemberPayments(memberId) {
     historyContainer.innerHTML = '<div class="loading-small">Loading payment history...</div>';
 
     if (currentMemberData?.isSnapshot) {
-        historyContainer.innerHTML = '<div class="error-small">Payment history is intentionally not stored in this read-only cache.</div>';
+        historyContainer.innerHTML = '<div class="error-small">Payment history is not cached offline.</div>';
         return;
     }
-
     if (!Utils.isOnline()) {
         historyContainer.innerHTML = '<div class="error-small">Payment history is unavailable offline.</div>';
         return;
     }
 
-    // Use the code we already searched for or what's in the data.
     const memberCode = currentMemberData?.code || '';
-
-    // Pass both code and member_id to be safe, plus cache buster
     const cacheBuster = new Date().getTime();
-    console.log(`Loading payments for Member ID: ${memberId}, Code: ${memberCode}`);
 
     fetch(`api/member-profile.php?action=payments&code=${encodeURIComponent(memberCode)}&member_id=${memberId}&_=${cacheBuster}`)
         .then(res => res.json())
         .then(data => {
             if (data.success) {
-                allMemberPayments = data.data; // Store globally
-                renderFeeHistory(allMemberPayments);
+                allMemberPayments = data.data || [];
+                historyContainer.innerHTML = renderFeeHistory(allMemberPayments);
             } else {
                 historyContainer.innerHTML = '<div class="error-small">Failed to load payments</div>';
             }
         })
         .catch(err => {
             console.error('Payments load error:', err);
-            historyContainer.innerHTML = `<div class="error-small">Error: ${err.message}</div>`;
+            historyContainer.innerHTML = `<div class="error-small">Error: ${escapeProfileHtml(err.message)}</div>`;
         });
 }
 
@@ -598,21 +696,13 @@ function loadMemberAttendance(memberId) {
     if (!calendarContainer) return;
 
     if (currentMemberData?.isSnapshot) {
-        calendarContainer.innerHTML = '<div class="error-small">Attendance history is intentionally not stored in this read-only cache.</div>';
+        calendarContainer.innerHTML = '<div class="error-small">Attendance history is not cached offline.</div>';
         return;
     }
-
     if (!Utils.isOnline()) {
         calendarContainer.innerHTML = '<div class="error-small">Attendance calendar is unavailable offline.</div>';
         return;
     }
-
-    // We don't want to wipe the container immediately if we want to show a skeleton,
-    // but for now simple loading text or keeping it empty until load is fine.
-    // Actually, renderAttendanceCalendar is called in renderMemberProfile with empty data?
-    // No, I removed it from renderMemberProfile context in the PHP?
-    // Wait, renderMemberProfile calls renderAttendanceCalendar.
-    // I need to check renderMemberProfile source.
 
     const memberCode = currentMemberData?.code || '';
     const year = new Date().getFullYear();
@@ -622,19 +712,11 @@ function loadMemberAttendance(memberId) {
         .then(res => res.json())
         .then(data => {
             if (data.success) {
-                // Update calendar
-                const calendarHTML = renderAttendanceCalendar(year, month, data.calendar, currentMemberData.defaultDate);
-                calendarContainer.innerHTML = calendarHTML;
+                calendarContainer.innerHTML = renderAttendanceCalendar(year, month, data.calendar, currentMemberData.defaultDate);
             }
         })
         .catch(err => console.error('Attendance load error:', err));
 }
-
-// Store member data globally for attendance check-in and pagination
-let currentMemberData = null;
-let allMemberPayments = [];
-let currentPaymentPage = 1;
-const PAYMENTS_PER_PAGE = 14;
 
 async function logoutMemberProfile() {
     try {
@@ -662,7 +744,7 @@ function renderMemberProfile(data) {
     const snapshotAt = data.snapshot_at || null;
     const snapshotAge = data.snapshot_age || (snapshotAt ? formatSnapshotAge(snapshotAt) : null);
     const snapshotStale = Boolean(data.snapshot_stale);
-    const isDefaulter = data.is_defaulter || false;
+    const isDefaulter = Boolean(data.is_defaulter);
     const defaultDate = data.default_date || member.next_fee_due_date || null;
     const offlineContext = getMemberProfileReadOnlyContext(isSnapshot ? data : null);
     const renewalStatus = offlineContext.renewalStatus;
@@ -675,13 +757,12 @@ function renderMemberProfile(data) {
         })
         : '';
     const renewalNote = !isSnapshot && renewalStatus && renewalStatus.status !== 'fresh'
-        ? `<div class="snapshot-banner__body snapshot-banner__body--small" style="margin-top:0.5rem;color:${renewalStatus.status === 'expired' ? '#7f1d1d' : '#78350f'};">${renewalStatus.message}</div>`
+        ? `<div class="snapshot-banner__body snapshot-banner__body--small" style="margin-top:0.5rem;color:${renewalStatus.status === 'expired' ? '#fca5a5' : '#fde68a'};">${renewalStatus.message}</div>`
         : '';
     const snapshotRenewalNote = isSnapshot && data.renewal_status && data.renewal_status.message
-        ? `<div class="snapshot-banner__body snapshot-banner__body--small" style="margin-top:0.5rem;color:${data.renewal_status.status === 'expired' ? '#7f1d1d' : '#78350f'};">Synced when renewal was ${String(data.renewal_status.label || 'offline renewal status').toLowerCase()}. ${data.renewal_status.message}</div>`
+        ? `<div class="snapshot-banner__body snapshot-banner__body--small" style="margin-top:0.5rem;color:${data.renewal_status.status === 'expired' ? '#fca5a5' : '#fde68a'};">Synced when renewal was ${String(data.renewal_status.label || 'offline renewal status').toLowerCase()}. ${data.renewal_status.message}</div>`
         : '';
 
-    // Store member data for attendance check-in
     currentMemberData = {
         id: member.id,
         code: member.member_code,
@@ -699,181 +780,201 @@ function renderMemberProfile(data) {
         renewalStatus: renewalStatus || null
     };
 
-    // Store payments for pagination
     allMemberPayments = isSnapshot ? [] : (data.payments || []);
-    currentPaymentPage = 1; // Reset to first page
+    currentPaymentPage = 1;
 
-    // Load attendance calendar
-    const year = data.attendance?.year || new Date().getFullYear();
-    const month = data.attendance?.month || new Date().getMonth() + 1;
+    const year = Number(data.attendance?.year || new Date().getFullYear());
+    const month = Number(data.attendance?.month || (new Date().getMonth() + 1));
     const attendanceCalendar = isSnapshot ? null : (data.attendance?.calendar || {});
 
-    const profileCardClass = isDefaulter ? 'profile-card defaulter' : 'profile-card';
+    const visitsCount = attendanceCalendar
+        ? Object.values(attendanceCalendar).filter(v => Number(v) > 0).length
+        : 0;
+    const now = new Date();
+    const todayLocalStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const checkedInToday = Boolean(attendanceCalendar && Number(attendanceCalendar[todayLocalStr]) > 0) || Number(member.is_checked_in) === 1;
+
+    const baseMonthlyFee = Number(member.monthly_fee || 0);
+    const coachingFee = Number(member.ptf_fee || 0);
+    const planTotalFee = baseMonthlyFee + coachingFee;
+    const balanceDue = Number(member.total_due_amount || 0);
+    const effectiveStatus = member.calculated_status || member.status || 'active';
+
     const snapshotBanner = isSnapshot ? `
         <div class="snapshot-banner ${snapshotStale ? 'snapshot-banner--stale' : 'snapshot-banner--offline'}">
             <div class="snapshot-banner__title">${snapshotStale ? 'Stale read-only offline snapshot' : 'Read-only offline snapshot'}</div>
             <div class="snapshot-banner__body">
                 Cached ${snapshotAge || 'recently'}. Live profile reads are unavailable right now.
             </div>
-            <div class="snapshot-banner__body snapshot-banner__body--small">
-                This cached view keeps only the minimal identity and renewal fields needed at the desk.
-            </div>
             ${snapshotRenewalNote}
             ${renewalNote}
         </div>
     ` : '';
+
     const paymentHistoryHtml = isSnapshot
         ? renderMemberHistoryNotice(
             'Payment history is not cached offline.',
-            'Reconnect to see the latest receipts, dues, and payment history for this member.'
+            'Reconnect to see the latest receipts, dues, and payment history.'
         )
         : renderFeeHistory(allMemberPayments);
+
     const attendanceCalendarHtml = isSnapshot
         ? renderMemberHistoryNotice(
             'Attendance history is not cached offline.',
-            'Reconnect to refresh this month’s attendance history and calendar.'
+            'Reconnect to refresh this month’s attendance calendar.'
         )
         : renderAttendanceCalendar(year, month, attendanceCalendar, defaultDate);
-    const attendanceHint = isSnapshot
-        ? 'The cached profile is enough to queue attendance, but the visit history is not stored locally.'
-        : 'Attendance is usually marked automatically when you open this profile.';
-    const rfidBlock = isSnapshot
-        ? ''
-        : (member.nfc_uid
-            ? `
-                            <div class="detail-item" style="background: rgba(67, 105, 255, 0.1); padding: 0.75rem; border-radius: 5px; margin-top: 1rem; border: 1px solid rgba(67, 105, 255, 0.3);">
-                                <span class="detail-label" style="color: #4f46e5; font-weight: bold;">📱 RFID Card UID:</span>
-                                <span class="detail-value" style="color: #4f46e5; font-family: monospace; font-size: 0.9rem; word-break: break-all;">${member.nfc_uid}</span>
-                            </div>
-            `
-            : `
-                            <div class="detail-item" style="background: rgba(156, 163, 175, 0.1); padding: 0.75rem; border-radius: 5px; margin-top: 1rem; border: 1px solid rgba(156, 163, 175, 0.3);">
-                                <span class="detail-label" style="color: #6b7280;">📱 RFID Card UID:</span>
-                                <span class="detail-value" style="color: #6b7280; font-style: italic;">Not assigned</span>
-                            </div>
-            `);
+
+    const planSummaryText = coachingFee > 0
+        ? `${Utils.formatCurrency(baseMonthlyFee)} + ${Utils.formatCurrency(coachingFee)} Coaching`
+        : `${Utils.formatCurrency(baseMonthlyFee)} / month`;
+
+    const dueAlertHtml = (balanceDue > 0 || isDefaulter) ? `
+        <div class="mp-due-alert">
+            <strong><i class="fa-solid fa-triangle-exclamation"></i> ${balanceDue > 0 ? `Balance Due: ${Utils.formatCurrency(balanceDue)}` : 'Renewal / Fee Overdue'}</strong>
+            <span>${member.next_fee_due_date ? `Due date: ${Utils.formatDate(member.next_fee_due_date)}` : 'Please clear your dues at the front desk.'}</span>
+        </div>
+    ` : '';
+
+    const avatarHtml = (!isSnapshot && member.profile_image)
+        ? `<img src="${escapeProfileHtml(member.profile_image)}" alt="${escapeProfileHtml(member.name || 'Member')}">`
+        : `<span class="mp-avatar-fallback">${escapeProfileHtml((member.name || 'M').charAt(0).toUpperCase())}</span>`;
+
+    const cardAlertClass = (balanceDue > 0 || isDefaulter) ? ' mp-identity-card--alert' : '';
 
     const html = `
-        <div class="member-profile">
+        <div class="mp-shell">
             ${capabilityNotice}
             ${snapshotBanner}
-            <div class="profile-layout" style="display: grid; grid-template-columns: 450px 1fr; gap: 2rem; align-items: start;">
-                <!-- Left Side: Profile Info -->
-                <div class="profile-sidebar">
-                    <div class="${profileCardClass}" id="profileCard">
-                        <div class="profile-image">
-                            ${!isSnapshot && member.profile_image ?
-            `<img src="${member.profile_image}" alt="Profile">` :
-            `<div class="profile-placeholder">${member.name ? member.name.charAt(0).toUpperCase() : 'M'}</div>`
-        }
+
+            <div class="mp-grid">
+                <!-- Left Column: Compact Member Identity -->
+                <aside class="mp-sidebar">
+                    <div class="mp-identity-card${cardAlertClass}" id="profileCard">
+                        <div class="mp-identity-head">
+                            <div class="mp-avatar">${avatarHtml}</div>
+                            <div class="mp-identity-title">
+                                <h1 class="mp-member-name">${escapeProfileHtml(member.name || 'Member')}</h1>
+                                <div class="mp-badges-row">
+                                    <span class="mp-code-pill">${escapeProfileHtml(member.member_code)}</span>
+                                    <span class="status-badge status-${escapeProfileHtml(effectiveStatus)}">${escapeProfileHtml(effectiveStatus)}</span>
+                                </div>
+                            </div>
                         </div>
-                        <div class="profile-details">
-                            <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
-                                <h1 style="margin:0;">${member.name}</h1>
-                                <button class="btn" onclick="logoutMemberProfile()" style="background:#dc2626;">Logout</button>
+
+                        <div class="mp-info-list">
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">Plan</span>
+                                <span class="mp-info-val">${escapeProfileHtml(member.membership_type || 'Monthly')}</span>
                             </div>
-                            <div class="detail-item">
-                                <span class="detail-label">Member Code:</span>
-                                <span class="detail-value">${member.member_code}</span>
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">Monthly Fee</span>
+                                <span class="mp-info-val">${Utils.formatCurrency(planTotalFee)}</span>
                             </div>
-                            ${!isSnapshot && member.phone ? `
-                            <div class="detail-item">
-                                <span class="detail-label">Phone:</span>
-                                <span class="detail-value">${member.phone}</span>
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">Joined</span>
+                                <span class="mp-info-val">${Utils.formatDate(member.join_date)}</span>
                             </div>
-                            ` : ''}
-                            ${!isSnapshot && member.email ? `
-                            <div class="detail-item">
-                                <span class="detail-label">Email:</span>
-                                <span class="detail-value">${member.email}</span>
-                            </div>
-                            ` : ''}
-                            ${!isSnapshot && member.address ? `
-                            <div class="detail-item">
-                                <span class="detail-label">Address:</span>
-                                <span class="detail-value">${member.address}</span>
-                            </div>
-                            ` : ''}
-                            <div class="detail-item">
-                                <span class="detail-label">Membership Type:</span>
-                                <span class="detail-value">${member.membership_type}</span>
-                            </div>
-                            <div class="detail-item">
-                                <span class="detail-label">Join Date:</span>
-                                <span class="detail-value">${Utils.formatDate(member.join_date)}</span>
-                            </div>
-                            ${isSnapshot ? `
-                            <div class="detail-item">
-                                <span class="detail-label">Cached:</span>
-                                <span class="detail-value">${snapshotAge || 'recently'}</span>
-                            </div>
-                            ` : ''}
-                            <div class="detail-item">
-                                <span class="detail-label">Status:</span>
-                                <span class="status-badge status-${member.status}">${member.status}</span>
-                            </div>
-                            ${rfidBlock}
-                            ${defaultDate ? `
-                            <div class="detail-item">
-                                <span class="detail-label">Special Due Date:</span>
-                                <span class="detail-value" style="color: #8b5cf6; font-weight: bold;">${Utils.formatDate(defaultDate)}</span>
-                            </div>
-                            ` : ''}
                             ${member.next_fee_due_date ? `
-                            <div class="detail-item">
-                                <span class="detail-label">Next Fee Due:</span>
-                                <span class="detail-value">${Utils.formatDate(member.next_fee_due_date)}</span>
-                            </div>
-                            ` : ''}
-                            ${isDefaulter ? `
-                            <div class="detail-item" style="background: rgba(220, 53, 69, 0.2); padding: 0.75rem; border-radius: 5px; margin-top: 1rem; border: 1px solid #dc3545;">
-                                <span class="detail-label" style="color: #dc3545; font-weight: bold;">⚠️ Payment Status</span>
-                                <span class="detail-value" style="color: #dc3545; font-weight: bold;">Unpaid for 30+ days</span>
-                            </div>
-                            ` : ''}
-                            ${member.total_due_amount > 0 ? `
-                            <div class="detail-item" style="background: rgba(255, 0, 0, 0.1); padding: 0.75rem; border-radius: 5px; margin-top: 1rem;">
-                                <span class="detail-label" style="color: red; font-weight: bold;">Total Unpaid Amount:</span>
-                                <span class="detail-value" style="color: red; font-weight: bold; font-size: 1.25rem;">${Utils.formatCurrency(member.total_due_amount)}</span>
-                            </div>
-                            ` : ''}
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">Next Fee Due</span>
+                                <span class="mp-info-val">${Utils.formatDate(member.next_fee_due_date)}</span>
+                            </div>` : ''}
+                            ${!isSnapshot && member.phone ? `
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">Phone</span>
+                                <span class="mp-info-val">${escapeProfileHtml(member.phone)}</span>
+                            </div>` : ''}
+                            ${!isSnapshot && member.email ? `
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">Email</span>
+                                <span class="mp-info-val">${escapeProfileHtml(member.email)}</span>
+                            </div>` : ''}
+                            ${!isSnapshot && member.address ? `
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">Address</span>
+                                <span class="mp-info-val">${escapeProfileHtml(member.address)}</span>
+                            </div>` : ''}
+                            ${!isSnapshot ? `
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">RFID Card</span>
+                                <span class="mp-info-val ${member.nfc_uid ? 'mp-info-mono' : ''}">${member.nfc_uid ? escapeProfileHtml(member.nfc_uid) : 'Not assigned'}</span>
+                            </div>` : ''}
+                            ${isSnapshot ? `
+                            <div class="mp-info-row">
+                                <span class="mp-info-label">Cached</span>
+                                <span class="mp-info-val">${escapeProfileHtml(snapshotAge || 'recently')}</span>
+                            </div>` : ''}
                         </div>
-                    </div>
-                </div>
 
-                <!-- Right Side: Payment History -->
-                <div class="profile-main-content">
-                    <div class="fee-section" style="margin-top: 0;">
-                        <h2 style="margin-top: 0;">Payment History</h2>
-                        <div class="fee-history" id="feeHistoryContainer">
-                            ${paymentHistoryHtml}
-                        </div>
+                        ${dueAlertHtml}
                     </div>
-                </div>
-            </div>
+                </aside>
 
-            <!-- Bottom: Attendance This Month -->
-            <div class="calendar-wrapper" style="margin-top: 2rem; padding: 0 2rem; display: flex; justify-content: center;">
-                <div class="calendar-section" style="width: 100%; max-width: 600px;">
-                    <h2>Attendance This Month</h2>
-                    <div class="attendance-calendar" id="attendanceCalendar">
-                        ${attendanceCalendarHtml}
-                    </div>
-                    <div style="margin-top: 1rem; padding: 1rem; background: rgba(67, 105, 255, 0.08); border-radius: 8px; border: 1px solid rgba(67, 105, 255, 0.4); display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
-                        <div style="flex: 1 1 280px;">
-                            <p style="margin: 0 0 0.5rem 0; color: #8b5cf6; font-weight: bold;">Attendance</p>
-                            <p style="margin: 0; color: var(--text-secondary);">
-                                ${attendanceHint}
-                            </p>
+                <!-- Right Column: KPIs + Calendar + Payment History -->
+                <div class="mp-main">
+                    <section class="mp-kpi-grid" aria-label="Summary metrics">
+                        <div class="mp-kpi-card">
+                            <span class="mp-kpi-label">Membership Plan</span>
+                            <div class="mp-kpi-value">${escapeProfileHtml(member.membership_type || 'Monthly')}</div>
+                            <span class="mp-kpi-sub">${planSummaryText}</span>
                         </div>
-                        <button onclick="checkInAttendance()" style="padding: 0.75rem 2rem; background: #4f46e5; color: white; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; transition: all 0.3s; white-space: nowrap;">Mark Check-In</button>
-                    </div>
+
+                        <div class="mp-kpi-card">
+                            <span class="mp-kpi-label">Attendance This Month</span>
+                            <div class="mp-kpi-action-row">
+                                <div class="mp-kpi-value">${visitsCount} ${visitsCount === 1 ? 'Visit' : 'Visits'}</div>
+                                <button class="btn btn-primary mp-checkin-btn" onclick="checkInAttendance()">
+                                    <i class="fa-solid fa-check"></i> ${checkedInToday ? 'Check In Again' : 'Mark Check-In'}
+                                </button>
+                            </div>
+                            <span class="mp-kpi-sub">${checkedInToday ? 'Checked in today' : 'Tap to mark today’s visit'}</span>
+                        </div>
+
+                        <div class="mp-kpi-card">
+                            <span class="mp-kpi-label">Balance Due</span>
+                            <div class="mp-kpi-value ${balanceDue > 0 ? 'mp-kpi-value--red' : 'mp-kpi-value--green'}">
+                                ${balanceDue > 0 ? Utils.formatCurrency(balanceDue) : 'Paid'}
+                            </div>
+                            <span class="mp-kpi-sub">${member.next_fee_due_date ? `Next due: ${Utils.formatDate(member.next_fee_due_date)}` : 'Account up to date'}</span>
+                        </div>
+                    </section>
+
                     <div data-attendance-outbox-panel aria-live="polite"></div>
+
+                    <div class="mp-workspace-grid">
+                        <section class="mp-panel">
+                            <div class="mp-panel-head">
+                                <h2>Attendance</h2>
+                                <span class="mp-panel-sub">Monthly Log</span>
+                            </div>
+                            <div class="attendance-calendar" id="attendanceCalendar">
+                                ${attendanceCalendarHtml}
+                            </div>
+                            ${!isSnapshot ? `
+                            <div class="mp-cal-legend">
+                                <span class="mp-legend-item"><span class="mp-dot mp-dot--present"></span> Present</span>
+                                <span class="mp-legend-item"><span class="mp-dot mp-dot--absent"></span> Missed</span>
+                                <span class="mp-legend-item"><span class="mp-dot mp-dot--today"></span> Today</span>
+                                <span class="mp-legend-item"><span class="mp-dot mp-dot--due"></span> Due Date</span>
+                            </div>` : ''}
+                        </section>
+
+                        <section class="mp-panel">
+                            <div class="mp-panel-head">
+                                <h2>Payment History</h2>
+                                <span class="mp-panel-sub">${allMemberPayments.length} ${allMemberPayments.length === 1 ? 'Receipt' : 'Receipts'}</span>
+                            </div>
+                            <div class="fee-history" id="feeHistoryContainer">
+                                ${paymentHistoryHtml}
+                            </div>
+                        </section>
+                    </div>
                 </div>
             </div>
 
             <!-- Coaching (only rendered for members with an assigned trainer) -->
-            <div id="coachingContainer" style="padding: 0 2rem;"></div>
+            <div id="coachingContainer"></div>
         </div>
     `;
 
@@ -910,19 +1011,16 @@ function renderAttendanceCalendar(year, month, attendanceData, defaultDate = nul
             <div class="calendar-weekday">Sat</div>
     `;
 
-    // Empty cells for days before month starts
     for (let i = 0; i < startDayOfWeek; i++) {
         html += '<div class="calendar-day empty"></div>';
     }
 
-    // Days of the month - FIX: Use local date for "Today", not UTC
     const today = new Date();
     const currentYear = today.getFullYear();
     const currentMonth = today.getMonth() + 1;
     const currentDay = today.getDate();
     const todayStr = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(currentDay).padStart(2, '0')}`;
 
-    // Parse default date if provided
     let defaultDateStr = null;
     if (defaultDate) {
         const defaultDateObj = new Date(defaultDate);
@@ -939,35 +1037,25 @@ function renderAttendanceCalendar(year, month, attendanceData, defaultDate = nul
             (year === currentYear && month > currentMonth) ||
             (year === currentYear && month === currentMonth && day > currentDay);
 
-        // Only show attendance status for past dates and today
         let dayClass = '';
-
-        // Default date should be highlighted with violet
         if (isDefaultDate) {
             dayClass = 'default-date';
         }
 
-        // Today's date should always be highlighted first
         if (isToday) {
             dayClass = 'today';
-            // Then add attendance status
             if (!isFuture) {
                 const hasAttendance = attendanceData[dateStr] && attendanceData[dateStr] > 0;
                 dayClass += hasAttendance ? ' present' : ' absent';
             }
-            // If today is also default date
             if (isDefaultDate) {
                 dayClass += ' default-date';
             }
         } else if (isFuture) {
-            if (!isDefaultDate) {
-                dayClass = 'future';
-            }
-        } else {
-            if (!isDefaultDate) {
-                const hasAttendance = attendanceData[dateStr] && attendanceData[dateStr] > 0;
-                dayClass = hasAttendance ? 'present' : 'absent';
-            }
+            if (!isDefaultDate) dayClass = 'future';
+        } else if (!isDefaultDate) {
+            const hasAttendance = attendanceData[dateStr] && attendanceData[dateStr] > 0;
+            dayClass = hasAttendance ? 'present' : 'absent';
         }
 
         html += `
@@ -982,17 +1070,14 @@ function renderAttendanceCalendar(year, month, attendanceData, defaultDate = nul
     return html;
 }
 
-// Function to check in attendance manually (from the button on profile page)
 function checkInAttendance() {
     if (!currentMemberData) {
         Utils.showNotification('Member data is not loaded yet.', 'error');
         return;
     }
 
-    // Play beep sound
     playBeepSound();
 
-    // Make API call to check in (same as admin check-in)
     const attendancePayload = {
         member_id: currentMemberData.id,
         gender: currentMemberData.gender
@@ -1002,18 +1087,12 @@ function checkInAttendance() {
         ? window.AttendanceOutbox.submitCheckIn(attendancePayload)
         : fetch('api/attendance-checkin.php?action=checkin', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(attendancePayload)
         }).then(async res => {
             const text = await res.text();
             if (!res.ok) {
-                try {
-                    return JSON.parse(text);
-                } catch {
-                    throw new Error('Network error: ' + text.substring(0, 100));
-                }
+                try { return JSON.parse(text); } catch { throw new Error('Network error: ' + text.substring(0, 100)); }
             }
             return text ? JSON.parse(text) : { success: false, message: 'Empty response' };
         });
@@ -1022,9 +1101,7 @@ function checkInAttendance() {
         .then(data => {
             if (data.queued) {
                 Utils.showNotification('Check-in saved offline. It will replay automatically when the connection returns.', 'warning');
-                if (window.AttendanceOutbox) {
-                    window.AttendanceOutbox.refreshPanels();
-                }
+                if (window.AttendanceOutbox) window.AttendanceOutbox.refreshPanels();
                 focusLookupInput({ clear: true });
                 return;
             }
@@ -1032,11 +1109,9 @@ function checkInAttendance() {
             if (data.success) {
                 Utils.showNotification('Member checked in successfully.', 'success');
                 focusLookupInput({ clear: true });
-
-                // Reload profile to update calendar
                 setTimeout(() => {
                     loadMemberProfile(currentMemberData.code);
-                }, 600);
+                }, 500);
             } else {
                 Utils.showNotification(data.message || 'Failed to record check-in', 'error');
                 focusLookupInput({ select: true });
@@ -1049,94 +1124,76 @@ function checkInAttendance() {
         });
 }
 
-// Function to play beep sound
 function playBeepSound() {
-    // Create audio context for beep sound
-    const audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    const oscillator = audioContext.createOscillator();
-    const gainNode = audioContext.createGain();
-
-    oscillator.connect(gainNode);
-    gainNode.connect(audioContext.destination);
-
-    oscillator.frequency.value = 800; // Beep frequency
-    oscillator.type = 'sine';
-
-    gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
-    gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.3);
-
-    oscillator.start(audioContext.currentTime);
-    oscillator.stop(audioContext.currentTime + 0.3);
+    try {
+        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        const oscillator = audioContext.createOscillator();
+        const gainNode = audioContext.createGain();
+        oscillator.connect(gainNode);
+        gainNode.connect(audioContext.destination);
+        oscillator.frequency.value = 800;
+        oscillator.type = 'sine';
+        gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.3);
+        oscillator.start(audioContext.currentTime);
+        oscillator.stop(audioContext.currentTime + 0.3);
+    } catch (_) {}
 }
 
 function renderFeeHistory(payments) {
     if (!payments || payments.length === 0) {
-        return '<div class="no-data"><p>No payment history found yet.</p></div>';
+        return `
+            <div class="mp-empty-payments">
+                <i class="fa-solid fa-receipt"></i>
+                <strong style="color: var(--text-primary);">No payments recorded yet</strong>
+                <span>Receipts will appear here as soon as fees are collected.</span>
+            </div>
+        `;
     }
 
-    // Sort payments by date (newest first)
-    const sortedPayments = [...payments].sort((a, b) => {
-        return new Date(b.payment_date) - new Date(a.payment_date);
-    });
-
+    const sortedPayments = [...payments].sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date));
     const totalPages = Math.ceil(sortedPayments.length / PAYMENTS_PER_PAGE);
     const startIndex = (currentPaymentPage - 1) * PAYMENTS_PER_PAGE;
     const visiblePayments = sortedPayments.slice(startIndex, startIndex + PAYMENTS_PER_PAGE);
 
     let html = `
-        <table class="fee-table" style="table-layout: fixed; width: 100%;">
+        <table class="fee-table">
             <thead>
                 <tr>
-                    <th style="width: 15%;">Payment Date</th>
-                    <th style="width: 15%;">Amount Paid</th>
-                    <th style="width: 12%;">Method</th>
-                    <th style="width: 13%;">Remaining</th>
-                    <th style="width: 15%;">Due Date</th>
-                    <th style="width: 20%;">Invoice #</th>
-                    <th style="width: 10%;">Status</th>
+                    <th>Date</th>
+                    <th>Amount</th>
+                    <th>Method</th>
+                    <th>Remaining</th>
+                    <th>Due Date</th>
+                    <th>Invoice #</th>
+                    <th>Status</th>
                 </tr>
             </thead>
             <tbody>
                 ${visiblePayments.map(p => {
-        const remainingDue = parseFloat(p.remaining_amount) || 0;
-        return `
-                    <tr style="height: 50px;">
-                        <td>${Utils.formatDate(p.payment_date)}</td>
-                        <td><strong>${Utils.formatCurrency(p.amount)}</strong></td>
-                        <td>${p.payment_method || 'Cash'}</td>
-                        <td>${remainingDue > 0 ? `<span style="color: red; font-weight: bold;">${Utils.formatCurrency(remainingDue)}</span>` : '<span style="color: green;">Paid</span>'}</td>
-                        <td>${p.due_date ? Utils.formatDate(p.due_date) : 'N/A'}</td>
-                        <td style="font-size: 0.85rem; word-break: break-all;">${p.invoice_number || 'N/A'}</td>
-                        <td><span class="status-badge status-${p.status}">${p.status}</span></td>
-                    </tr>
-                `;
-    }).join('')}
-                ${visiblePayments.length < PAYMENTS_PER_PAGE ?
-            Array(PAYMENTS_PER_PAGE - visiblePayments.length).fill(
-                '<tr style="height: 50px;"><td colspan="7">&nbsp;</td></tr>'
-            ).join('')
-            : ''}
+                    const remainingDue = parseFloat(p.remaining_amount) || 0;
+                    return `
+                        <tr>
+                            <td>${Utils.formatDate(p.payment_date)}</td>
+                            <td><strong>${Utils.formatCurrency(p.amount)}</strong></td>
+                            <td>${escapeProfileHtml(p.payment_method || 'Cash')}</td>
+                            <td>${remainingDue > 0 ? `<span style="color:#f87171;font-weight:700;">${Utils.formatCurrency(remainingDue)}</span>` : '<span style="color:#4ade80;font-weight:600;">Paid</span>'}</td>
+                            <td>${p.due_date ? Utils.formatDate(p.due_date) : '—'}</td>
+                            <td style="font-family:monospace;font-size:0.8rem;">${escapeProfileHtml(p.invoice_number || '—')}</td>
+                            <td><span class="status-badge status-${escapeProfileHtml(p.status || 'completed')}">${escapeProfileHtml(p.status || 'completed')}</span></td>
+                        </tr>
+                    `;
+                }).join('')}
             </tbody>
         </table>
     `;
 
-    // Pagination Controls
     if (totalPages > 1) {
         html += `
-            <div class="pagination" style="display: flex; justify-content: center; gap: 1rem; margin-top: 1rem;">
-                <button class="btn btn-sm btn-secondary"
-                    onclick="changePaymentPage(-1)"
-                    ${currentPaymentPage === 1 ? 'disabled' : ''}>
-                    &laquo; Prev
-                </button>
-                <span style="align-self: center; color: var(--text-secondary);">
-                    Page ${currentPaymentPage} of ${totalPages}
-                </span>
-                <button class="btn btn-sm btn-secondary"
-                    onclick="changePaymentPage(1)"
-                    ${currentPaymentPage === totalPages ? 'disabled' : ''}>
-                    Next &raquo;
-                </button>
+            <div class="pagination" style="display:flex;justify-content:center;gap:0.75rem;margin-top:0.9rem;align-items:center;">
+                <button class="btn btn-sm btn-secondary" onclick="changePaymentPage(-1)" ${currentPaymentPage === 1 ? 'disabled' : ''}>&laquo; Prev</button>
+                <span style="color:var(--text-secondary);font-size:0.84rem;">Page ${currentPaymentPage} of ${totalPages}</span>
+                <button class="btn btn-sm btn-secondary" onclick="changePaymentPage(1)" ${currentPaymentPage === totalPages ? 'disabled' : ''}>Next &raquo;</button>
             </div>
         `;
     }
@@ -1156,4 +1213,3 @@ function changePaymentPage(direction) {
         }
     }
 }
-
