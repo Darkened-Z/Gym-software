@@ -253,7 +253,7 @@ class Member {
         $stmt->bindValue(':member_code', $this->limitString($data['member_code'] ?? '', 50), PDO::PARAM_STR);
         $stmt->bindValue(':name', $this->limitString($data['name'] ?? '', 200), PDO::PARAM_STR);
         $this->bindNullableString($stmt, ':email', $this->limitString($data['email'] ?? '', 255) ?: null);
-        $stmt->bindValue(':phone', $this->limitString($phone, 20), PDO::PARAM_STR);
+        $this->bindNullableString($stmt, ':phone', $this->limitString($phone, 20) ?: null);
         $this->bindNullableString($stmt, ':rfid_uid', $this->limitString($data['rfid_uid'] ?? '', 20) ?: null);
         $this->bindNullableString($stmt, ':address', $this->limitString($data['address'] ?? '', 255) ?: null);
         $this->bindNullableString($stmt, ':profile_image', $this->limitString($data['profile_image'] ?? '', 255) ?: null);
@@ -290,9 +290,6 @@ class Member {
 
     public function update($id, $data) {
         $phone = trim((string)($data['phone'] ?? ''));
-        if ($phone === '') {
-            throw new InvalidArgumentException('Phone number is required.');
-        }
 
         $setParts = [
             'member_code = :member_code',
@@ -359,7 +356,7 @@ class Member {
         $stmt->bindValue(':member_code', $this->limitString($data['member_code'] ?? '', 50), PDO::PARAM_STR);
         $stmt->bindValue(':name', $this->limitString($data['name'] ?? '', 200), PDO::PARAM_STR);
         $this->bindNullableString($stmt, ':email', $this->limitString($data['email'] ?? '', 255) ?: null);
-        $stmt->bindValue(':phone', $this->limitString($phone, 20), PDO::PARAM_STR);
+        $this->bindNullableString($stmt, ':phone', $this->limitString($phone, 20) ?: null);
         $this->bindNullableString($stmt, ':rfid_uid', $this->limitString($data['rfid_uid'] ?? '', 20) ?: null);
         $this->bindNullableString($stmt, ':address', $this->limitString($data['address'] ?? '', 255) ?: null);
         $this->bindNullableString($stmt, ':profile_image', $this->limitString($data['profile_image'] ?? '', 255) ?: null);

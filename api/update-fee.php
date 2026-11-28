@@ -104,7 +104,8 @@ try {
         $nextFeeDueDate = $nextFeeDueDateObj->format('Y-m-d');
     }
     
-    $currentDueQuery = "SELECT total_due_amount, monthly_fee FROM members_{$gender} WHERE id = :id";
+    $ptfSelect = table_has_column($db, "members_{$gender}", 'ptf_fee') ? 'COALESCE(ptf_fee, 0) AS ptf_fee' : '0 AS ptf_fee';
+    $currentDueQuery = "SELECT total_due_amount, monthly_fee, {$ptfSelect} FROM members_{$gender} WHERE id = :id";
     $currentDueStmt = $db->prepare($currentDueQuery);
     $currentDueStmt->bindValue(':id', $memberId, PDO::PARAM_INT);
     $currentDueStmt->execute();
@@ -117,7 +118,7 @@ try {
     }
     
     $currentDueAmount = round((float)($currentMemberData['total_due_amount'] ?? 0.00), 2);
-    $monthlyFee = round((float)($currentMemberData['monthly_fee'] ?? 0.00), 2);
+    $monthlyFee = round((float)($currentMemberData['monthly_fee'] ?? 0.00) + (float)($currentMemberData['ptf_fee'] ?? 0.00), 2);
     $totalOwed = round($currentDueAmount + $monthlyFee, 2);
     $isFullPayment = ($amount >= ($totalOwed - 0.01));
     

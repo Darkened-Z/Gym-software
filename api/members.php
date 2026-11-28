@@ -105,6 +105,15 @@ function memberPayloadMatchesRecord(array $record, array $data, bool $includeSta
     return memberRecordComparableArray($record, $includeStatus) === memberPayloadComparableArray($data, $includeStatus);
 }
 
+function tableHasUniquePhoneIndex(PDO $db, string $tableName): bool {
+    try {
+        $stmt = $db->query("SHOW INDEX FROM `{$tableName}` WHERE Column_name = 'phone' AND Non_unique = 0");
+        return (bool)$stmt->fetch(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        return true;
+    }
+}
+
 $method = $_SERVER['REQUEST_METHOD'];
 $action = $_GET['action'] ?? '';
 $gender = $_GET['gender'] ?? 'men';
@@ -272,20 +281,21 @@ try {
                     break;
                 }
 
-                // Check for duplicate member_code or phone
                 if (memberCodeExistsAcrossGenders($db, (string)$data['member_code'])) {
                     http_response_code(409);
                     echo json_encode(['success' => false, 'message' => 'Member code already exists']);
                     exit;
                 }
 
-                $phoneCheck = $db->prepare("SELECT id FROM members_{$gender} WHERE phone = :phone LIMIT 1");
-                $phoneCheck->bindValue(':phone', trim($data['phone']), PDO::PARAM_STR);
-                $phoneCheck->execute();
-                if ($phoneCheck->fetch()) {
-                    http_response_code(409);
-                    echo json_encode(['success' => false, 'message' => 'Phone number already exists']);
-                    exit;
+                if (tableHasUniquePhoneIndex($db, "members_{$gender}")) {
+                    $phoneCheck = $db->prepare("SELECT id FROM members_{$gender} WHERE phone = :phone LIMIT 1");
+                    $phoneCheck->bindValue(':phone', trim($data['phone']), PDO::PARAM_STR);
+                    $phoneCheck->execute();
+                    if ($phoneCheck->fetch()) {
+                        http_response_code(409);
+                        echo json_encode(['success' => false, 'message' => 'Phone number already exists']);
+                        exit;
+                    }
                 }
 
                 // Validate RFID UID if provided
@@ -307,7 +317,7 @@ try {
                     'member_code' => trim($data['member_code']),
                     'name' => trim($data['name']),
                     'email' => $data['email'] ?? null,
-                    'phone' => trim($data['phone']),
+                    'phone' => trim((string)$data['phone']),
                     'rfid_uid' => !empty($data['rfid_uid']) ? trim($data['rfid_uid']) : null,
                     'address' => $data['address'] ?? null,
                     'profile_image' => $data['profile_image'] ?? null,
@@ -359,11 +369,21 @@ try {
                     exit;
                 }
 
-                $required = ['member_code', 'name', 'phone', 'join_date'];
+                $required = ['member_code', 'name', 'join_date'];
                 foreach ($required as $field) {
                     if (empty($data[$field])) {
                         http_response_code(400);
                         echo json_encode(['success' => false, 'message' => "Missing required field: $field"]);
+                        exit;
+                    }
+                }
+
+                $trimmedPhone = trim((string)($data['phone'] ?? ''));
+                if ($trimmedPhone !== '') {
+                    $digitsOnly = preg_replace('/\D/', '', $trimmedPhone);
+                    if (strlen($digitsOnly) < 10 || strlen($digitsOnly) > 11) {
+                        http_response_code(400);
+                        echo json_encode(['success' => false, 'message' => 'Invalid phone number format']);
                         exit;
                     }
                 }
@@ -399,14 +419,16 @@ try {
                     exit;
                 }
 
-                $phoneCheck = $db->prepare("SELECT id FROM members_{$gender} WHERE phone = :phone AND id != :id LIMIT 1");
-                $phoneCheck->bindValue(':phone', trim($data['phone']), PDO::PARAM_STR);
-                $phoneCheck->bindValue(':id', (int)$id, PDO::PARAM_INT);
-                $phoneCheck->execute();
-                if ($phoneCheck->fetch()) {
-                    http_response_code(409);
-                    echo json_encode(['success' => false, 'message' => 'Phone number already exists']);
-                    exit;
+                if ($trimmedPhone !== '' && tableHasUniquePhoneIndex($db, "members_{$gender}")) {
+                    $phoneCheck = $db->prepare("SELECT id FROM members_{$gender} WHERE phone = :phone AND id != :id LIMIT 1");
+                    $phoneCheck->bindValue(':phone', $trimmedPhone, PDO::PARAM_STR);
+                    $phoneCheck->bindValue(':id', (int)$id, PDO::PARAM_INT);
+                    $phoneCheck->execute();
+                    if ($phoneCheck->fetch()) {
+                        http_response_code(409);
+                        echo json_encode(['success' => false, 'message' => 'Phone number already exists']);
+                        exit;
+                    }
                 }
 
                 if (!empty($data['rfid_uid'])) {
@@ -425,7 +447,7 @@ try {
                     'member_code' => trim($data['member_code']),
                     'name' => trim($data['name']),
                     'email' => $data['email'] ?? null,
-                    'phone' => trim($data['phone']),
+                    'phone' => $trimmedPhone !== '' ? $trimmedPhone : null,
                     'rfid_uid' => !empty($data['rfid_uid']) ? trim($data['rfid_uid']) : null,
                     'address' => $data['address'] ?? null,
                     'profile_image' => $data['profile_image'] ?? null,

@@ -245,7 +245,8 @@ try {
                 $memberTable = 'members_' . $gender;
                 $db->beginTransaction();
 
-                $memberStmt = $db->prepare("SELECT id, name, phone, monthly_fee, total_due_amount, status, updated_at FROM {$memberTable} WHERE id = :id LIMIT 1 FOR UPDATE");
+                $ptfSelect = table_has_column($db, $memberTable, 'ptf_fee') ? 'COALESCE(ptf_fee, 0) AS ptf_fee' : '0 AS ptf_fee';
+                $memberStmt = $db->prepare("SELECT id, name, phone, monthly_fee, {$ptfSelect}, total_due_amount, status, updated_at FROM {$memberTable} WHERE id = :id LIMIT 1 FOR UPDATE");
                 $memberStmt->bindValue(':id', $memberId, PDO::PARAM_INT);
                 $memberStmt->execute();
                 $memberRow = $memberStmt->fetch(PDO::FETCH_ASSOC);
@@ -272,7 +273,7 @@ try {
                     exit;
                 }
 
-                $monthlyFee = round((float)($memberRow['monthly_fee'] ?? 0), 2);
+                $monthlyFee = round((float)($memberRow['monthly_fee'] ?? 0) + (float)($memberRow['ptf_fee'] ?? 0), 2);
                 $paymentStatus = $paymentData['status'] ?? 'completed';
                 if ($hasRemainingAmount) {
                     $newDue = $remainingAmount;

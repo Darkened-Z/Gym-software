@@ -1523,7 +1523,7 @@ function renderMembersTable(members, pagination) {
                             <td data-label="#">${startIndex + idx + 1}</td>
                             <td data-label="Code"><span class="member-code-badge">${m.member_code}</span></td>
                             <td data-label="Name" class="cell-member-name" title="${escapeHtml(m.name)}"><strong class="member-name-text">${escapeHtml(m.name)}</strong></td>
-                            <td data-label="Phone" class="cell-nowrap">${m.phone}</td>
+                            <td data-label="Phone" class="cell-nowrap">${m.phone ? escapeHtml(m.phone) : '<span style="color: var(--text-muted); opacity: 0.6;">N/A</span>'}</td>
                             <td data-label="Email" class="cell-email" title="${escapeHtml(m.email || '')}">${m.email ? escapeHtml(m.email) : '<span style="color: var(--text-muted); opacity: 0.6;">N/A</span>'}</td>
                             <td data-label="Join Date" class="cell-nowrap cell-date">${Utils.formatDate(m.join_date)}</td>
                             <td data-label="Due Amount" class="cell-nowrap">${m.total_due_amount > 0 ? `<span class="due-pill due-owed">${Utils.formatCurrency(m.total_due_amount)}</span>` : '<span class="due-pill due-clear"><i class="fa fa-check-circle" style="font-size: 0.75rem;"></i> No Due</span>'}</td>
@@ -1594,6 +1594,10 @@ function showAddMemberForm(options = {}) {
     const isEdit = Boolean(options && options.isEdit);
     const codePrefix = currentGender === 'women' ? 'F' : 'M';
     const genderLabel = currentGender === 'women' ? 'Female' : 'Male';
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const nextMonthDate = new Date();
+    nextMonthDate.setMonth(nextMonthDate.getMonth() + 1);
+    const nextDueIso = nextMonthDate.toISOString().slice(0, 10);
 
     const offlineDraftNote = !Utils.isOnline()
         ? '<div class="simple-note" style="border-left: 4px solid #f59e0b; background: #fffbeb;"><strong>Offline save:</strong> New members can queue locally without a fresh photo. Deletions stay online-only.</div>'
@@ -1661,12 +1665,27 @@ function showAddMemberForm(options = {}) {
                     <div class="form-row">
                         <div class="form-group">
                             <label>Join Date *</label>
-                            <input type="date" id="joinDate" name="join_date" required>
+                            <input type="date" id="joinDate" name="join_date" value="${isEdit ? '' : todayIso}" required>
                         </div>
                         <div class="form-group">
+                            <label>Fee Plan *</label>
+                            <select id="feePlanPreset" name="fee_plan_preset">
+                                <option value="standard" ${!isEdit ? 'selected' : ''}>Monthly — Standard (PKR 5,000)</option>
+                                <option value="coaching">Monthly + Coaching (PKR 5,000 + 6,000 = 11,000)</option>
+                                <option value="custom">Custom Plan / Custom Fee</option>
+                            </select>
+                            <small id="feePlanSummary" style="color: var(--primary-color, #16a34a); font-weight: 600;">Total Monthly: PKR 5,000</small>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
                             <label>Membership Type</label>
-                            <input type="text" id="membershipType" name="membership_type" list="membershipTypeOptions" placeholder="e.g. Monthly, Student, VIP…" autocomplete="off">
+                            <input type="text" id="membershipType" name="membership_type" list="membershipTypeOptions" value="${isEdit ? '' : 'Monthly'}" placeholder="e.g. Monthly, Monthly + Coaching, Custom…" autocomplete="off">
                             <datalist id="membershipTypeOptions"></datalist>
+                        </div>
+                        <div class="form-group">
+                            <label>Assigned Trainer</label>
+                            <select id="assignedTrainerId" name="assigned_trainer_id"><option value="">— None —</option></select>
                         </div>
                     </div>
                     <div class="form-row">
@@ -1676,15 +1695,11 @@ function showAddMemberForm(options = {}) {
                         </div>
                         <div class="form-group">
                             <label>Monthly Fee *</label>
-                            <input type="number" step="0.01" id="monthlyFee" name="monthly_fee" value="0">
+                            <input type="number" step="0.01" id="monthlyFee" name="monthly_fee" value="${isEdit ? '0' : '5000'}">
                         </div>
                         <div class="form-group">
-                            <label>Trainer Fee</label>
+                            <label>Coaching / Trainer Fee</label>
                             <input type="number" step="0.01" id="trainerFee" name="ptf_fee" value="0">
-                        </div>
-                        <div class="form-group">
-                            <label>Assigned Trainer</label>
-                            <select id="assignedTrainerId" name="assigned_trainer_id"><option value="">— None —</option></select>
                         </div>
                         <div class="form-group">
                             <label>Locker Fee</label>
@@ -1693,7 +1708,7 @@ function showAddMemberForm(options = {}) {
                     </div>
                     <div class="form-group">
                         <label>Next Fee Due Date</label>
-                        <input type="date" id="nextFeeDueDate" name="next_fee_due_date">
+                        <input type="date" id="nextFeeDueDate" name="next_fee_due_date" value="${isEdit ? '' : nextDueIso}">
                     </div>
                     <div class="form-group">
                         <label>Membership Status (admin only)</label>
@@ -1714,6 +1729,7 @@ function showAddMemberForm(options = {}) {
     document.body.insertAdjacentHTML('beforeend', html);
     populateMembershipTypeOptions();
     populateAssignedTrainerSelect('', '');
+    setupMemberFeePlanUI(isEdit);
 
     if (!isEdit && Utils.isOnline()) {
         fetch(`api/members.php?action=next_code&gender=${encodeURIComponent(currentGender)}`)
@@ -1758,27 +1774,148 @@ function closeMemberModal() {
     if (modal) modal.remove();
 }
 
+let _cachedFeePackages = [];
+
+function updateFeePlanSummaryDisplay() {
+    const summaryEl = document.getElementById('feePlanSummary');
+    if (!summaryEl) return;
+    const mFee = parseFloat(document.getElementById('monthlyFee')?.value) || 0;
+    const tFee = parseFloat(document.getElementById('trainerFee')?.value) || 0;
+    const total = mFee + tFee;
+    summaryEl.textContent = tFee > 0
+        ? `Total Monthly: ${Utils.formatCurrency(total)} (${Utils.formatCurrency(mFee)} + ${Utils.formatCurrency(tFee)} coaching)`
+        : `Total Monthly: ${Utils.formatCurrency(total)}`;
+}
+
+function syncFeePlanFromInputs() {
+    const presetEl = document.getElementById('feePlanPreset');
+    const mFee = parseFloat(document.getElementById('monthlyFee')?.value) || 0;
+    const tFee = parseFloat(document.getElementById('trainerFee')?.value) || 0;
+    const mType = (document.getElementById('membershipType')?.value || '').trim().toLowerCase();
+
+    if (presetEl) {
+        if (Math.abs(mFee - 5000) < 0.01 && Math.abs(tFee - 6000) < 0.01) {
+            presetEl.value = 'coaching';
+        } else if (Math.abs(mFee - 5000) < 0.01 && tFee === 0 && (mType === '' || mType === 'monthly' || mType === 'standard' || mType === 'basic')) {
+            presetEl.value = 'standard';
+        } else {
+            const matchedPkg = _cachedFeePackages.find(p =>
+                String(p.name || '').trim().toLowerCase() === mType &&
+                Math.abs((parseFloat(p.price) || 0) - mFee) < 0.01
+            );
+            presetEl.value = matchedPkg ? `pkg:${matchedPkg.id}` : 'custom';
+        }
+    }
+    updateFeePlanSummaryDisplay();
+}
+
+function setupMemberFeePlanUI(isEdit) {
+    const presetEl = document.getElementById('feePlanPreset');
+    const typeEl = document.getElementById('membershipType');
+    const mFeeEl = document.getElementById('monthlyFee');
+    const tFeeEl = document.getElementById('trainerFee');
+    const aFeeEl = document.getElementById('admissionFee');
+    const trainerEl = document.getElementById('assignedTrainerId');
+    const joinEl = document.getElementById('joinDate');
+    const dueEl = document.getElementById('nextFeeDueDate');
+
+    let manualDueEdited = Boolean(isEdit);
+    dueEl?.addEventListener('change', () => { manualDueEdited = true; });
+    joinEl?.addEventListener('change', () => {
+        if (!manualDueEdited && joinEl.value && dueEl) {
+            const dt = new Date(joinEl.value + 'T00:00:00');
+            if (!isNaN(dt.getTime())) {
+                dt.setMonth(dt.getMonth() + 1);
+                dueEl.value = dt.toISOString().slice(0, 10);
+            }
+        }
+    });
+
+    presetEl?.addEventListener('change', function () {
+        const val = this.value;
+        if (val === 'standard') {
+            if (typeEl) typeEl.value = 'Monthly';
+            if (mFeeEl) mFeeEl.value = '5000';
+            if (tFeeEl) tFeeEl.value = '0';
+        } else if (val === 'coaching') {
+            if (typeEl) typeEl.value = 'Monthly + Coaching';
+            if (mFeeEl) mFeeEl.value = '5000';
+            if (tFeeEl) tFeeEl.value = '6000';
+        } else if (val.startsWith('pkg:')) {
+            const pkgId = val.slice(4);
+            const pkg = _cachedFeePackages.find(p => String(p.id) === String(pkgId));
+            if (pkg) {
+                if (typeEl) typeEl.value = String(pkg.name || '').trim();
+                if (mFeeEl) mFeeEl.value = parseFloat(pkg.price) || 0;
+                if (aFeeEl) aFeeEl.value = parseFloat(pkg.admission_fee) || 0;
+                if (tFeeEl) tFeeEl.value = '0';
+            }
+        } else if (val === 'custom') {
+            if (typeEl && (typeEl.value === 'Monthly' || typeEl.value === 'Monthly + Coaching')) {
+                typeEl.value = 'Custom';
+            }
+            mFeeEl?.focus();
+        }
+        updateFeePlanSummaryDisplay();
+    });
+
+    trainerEl?.addEventListener('change', function () {
+        if (this.value && (parseFloat(tFeeEl?.value) || 0) === 0) {
+            if (tFeeEl) tFeeEl.value = '6000';
+            if (mFeeEl && (parseFloat(mFeeEl.value) || 0) === 0) mFeeEl.value = '5000';
+            if (typeEl && (typeEl.value === 'Monthly' || !typeEl.value.trim())) typeEl.value = 'Monthly + Coaching';
+            syncFeePlanFromInputs();
+        } else if (!this.value && Math.abs((parseFloat(tFeeEl?.value) || 0) - 6000) < 0.01) {
+            if (tFeeEl) tFeeEl.value = '0';
+            if (typeEl && typeEl.value === 'Monthly + Coaching') typeEl.value = 'Monthly';
+            syncFeePlanFromInputs();
+        }
+    });
+
+    [typeEl, mFeeEl, tFeeEl].forEach(el => {
+        el?.addEventListener('input', syncFeePlanFromInputs);
+    });
+
+    updateFeePlanSummaryDisplay();
+}
+
 // Membership Type is a free-text field: staff can type ANY type on the spot.
 // The owner's active Packages are offered as autocomplete suggestions (datalist)
-// but nothing is forced — any value is accepted (DB stores it as a free string).
+// and extra packages also populate the Fee Plan quick-select dropdown.
 function populateMembershipTypeOptions(selectedValue) {
     const input = document.getElementById('membershipType');
     if (input && selectedValue != null && String(selectedValue).trim() !== '') {
         input.value = String(selectedValue);
     }
     const dl = document.getElementById('membershipTypeOptions');
-    if (!dl) return;
+    const presetEl = document.getElementById('feePlanPreset');
     fetch('api/packages.php?action=list&limit=200')
         .then(res => res.json())
         .then(data => {
             const rows = (data && data.success && Array.isArray(data.data)) ? data.data : [];
+            _cachedFeePackages = rows.filter(p => p && p.name && parseInt(p.is_active) !== 0);
             const seen = new Set();
-            dl.innerHTML = '';
-            rows.forEach(p => {
-                if (!p || !p.name || parseInt(p.is_active) === 0) return;
+            if (dl) dl.innerHTML = '';
+            _cachedFeePackages.forEach(p => {
                 const n = String(p.name).trim();
-                if (n && !seen.has(n)) { seen.add(n); const o = document.createElement('option'); o.value = n; dl.appendChild(o); }
+                if (dl && n && !seen.has(n)) {
+                    seen.add(n);
+                    const o = document.createElement('option');
+                    o.value = n;
+                    dl.appendChild(o);
+                }
+                const lower = n.toLowerCase();
+                if (presetEl && lower !== 'monthly' && lower !== 'monthly + coaching') {
+                    const customOpt = presetEl.querySelector('option[value="custom"]');
+                    if (!presetEl.querySelector(`option[value="pkg:${p.id}"]`)) {
+                        const opt = document.createElement('option');
+                        opt.value = `pkg:${p.id}`;
+                        opt.textContent = `${n} (${Utils.formatCurrency(p.price || 0)})`;
+                        presetEl.insertBefore(opt, customOpt);
+                    }
+                }
             });
+            syncFeePlanFromInputs();
         })
         .catch(() => { /* offline: plain free-text box, no suggestions */ });
 }
@@ -1981,7 +2118,11 @@ function editMember(id) {
                 document.getElementById('memberId').value = m.id;
                 document.getElementById('memberCode').value = m.member_code;
                 document.getElementById('memberName').value = m.name;
-                document.getElementById('phone').value = m.phone;
+                const phoneInput = document.getElementById('phone');
+                if (phoneInput) {
+                    phoneInput.value = m.phone || '';
+                    phoneInput.required = false;
+                }
                 document.getElementById('rfidUid').value = m.rfid_uid || '';
                 document.getElementById('email').value = m.email || '';
                 document.getElementById('address').value = m.address || '';
@@ -1996,6 +2137,7 @@ function editMember(id) {
                 document.getElementById('status').value = m.status;
                 document.getElementById('memberUpdatedAt').value = m.updated_at || '';
                 document.getElementById('existingProfileImage').value = m.profile_image || '';
+                syncFeePlanFromInputs();
 
                 // Show existing profile image if available
                 if (m.profile_image) {
@@ -2976,6 +3118,15 @@ function updateFee(memberId, memberCode) {
 }
 
 function showUpdateFeeForm(member) {
+    const baseMonthlyFee = parseFloat(member.monthly_fee) || 0;
+    const coachingFee = parseFloat(member.ptf_fee) || 0;
+    const recurringFee = baseMonthlyFee + coachingFee;
+    const prevDueAmount = parseFloat(member.total_due_amount) || 0;
+    const fullPayAmount = prevDueAmount + recurringFee;
+    const feeBreakdownLabel = coachingFee > 0
+        ? `Monthly: ${Utils.formatCurrency(baseMonthlyFee)} + Coaching: ${Utils.formatCurrency(coachingFee)} = <strong>${Utils.formatCurrency(recurringFee)}</strong>`
+        : `Monthly Fee: <strong>${Utils.formatCurrency(baseMonthlyFee)}</strong>`;
+
     const html = `
         <div class="modal" id="updateFeeModal">
             <div class="modal-content">
@@ -2992,11 +3143,11 @@ function showUpdateFeeForm(member) {
                         <label>Join Date: ${Utils.formatDate(member.join_date)}</label>
                     </div>
                     <div class="form-group">
-                        <label>Monthly Fee: <strong>${Utils.formatCurrency(member.monthly_fee)}</strong></label>
+                        <label>${feeBreakdownLabel}</label>
                     </div>
-                    ${member.total_due_amount > 0 ? `
+                    ${prevDueAmount > 0 ? `
                     <div class="form-group" style="background: rgba(255, 193, 7, 0.2); padding: 1rem; border-radius: 5px; border-left: 4px solid #ffc107;">
-                        <label><strong style="color: #ffc107;">⚠️ Old unpaid amount: ${Utils.formatCurrency(member.total_due_amount)}</strong></label>
+                        <label><strong style="color: #ffc107;">⚠️ Old unpaid amount: ${Utils.formatCurrency(prevDueAmount)}</strong></label>
                         <p style="margin: 0.5rem 0 0 0; font-size: 0.9rem; color: #ffc107;">
                             This unpaid amount is included in the full payment total below.
                         </p>
@@ -3005,29 +3156,29 @@ function showUpdateFeeForm(member) {
                     <div class="form-group" style="background: rgba(33, 150, 243, 0.2); padding: 1rem; border-radius: 5px; border-left: 4px solid #2196F3;">
                         <label><strong style="color: #2196F3;">Full amount to clear now:</strong></label>
                         <p style="margin: 0.5rem 0; font-size: 1.2rem; font-weight: bold; color: #64b5f6;">
-                            ${Utils.formatCurrency((parseFloat(member.total_due_amount) || 0) + parseFloat(member.monthly_fee) || 0)}
+                            ${Utils.formatCurrency(fullPayAmount)}
                             <small style="font-size: 0.9rem; font-weight: normal;">
-                                (Previous Due: ${Utils.formatCurrency(member.total_due_amount || 0)} + Monthly Fee: ${Utils.formatCurrency(member.monthly_fee || 0)})
+                                (Previous Due: ${Utils.formatCurrency(prevDueAmount)} + Plan Fee: ${Utils.formatCurrency(recurringFee)})
                             </small>
                         </p>
                     </div>
                     <div class="form-group">
                         <label>Amount Received *</label>
-                        <input type="number" step="0.01" id="feeAmount" name="amount" value="${(parseFloat(member.total_due_amount) || 0) + parseFloat(member.monthly_fee) || 0}" required>
+                        <input type="number" step="0.01" id="feeAmount" name="amount" value="${fullPayAmount}" required>
                         <small style="color: #d1d5db;">
-                            ${member.total_due_amount > 0 ?
-            `To clear everything, enter ${Utils.formatCurrency((parseFloat(member.total_due_amount) || 0) + parseFloat(member.monthly_fee) || 0)}. This includes old unpaid amount plus this month's fee.` :
-            'Enter how much money you received. The default value is the monthly fee.'}
+                            ${prevDueAmount > 0 ?
+            `To clear everything, enter ${Utils.formatCurrency(fullPayAmount)}. This includes old unpaid amount plus this month's fee.` :
+            'Enter how much money you received. The default value is the monthly fee (including coaching if assigned).'}
                         </small>
                     </div>
                     <div id="paymentCalculation" style="background: var(--bg-secondary); color: var(--text-color); padding: 0.75rem; border-radius: 5px; margin-top: 0.5rem; font-size: 0.9rem; border: 1px solid var(--border-color);">
                         <strong>Payment Summary:</strong>
                         <div id="calcDetails" style="margin-top: 0.25rem; color: var(--text-secondary);">
-                            ${member.total_due_amount > 0 ?
-            `Previous Due: ${Utils.formatCurrency(member.total_due_amount)}<br>
-                                 Monthly Fee: ${Utils.formatCurrency(member.monthly_fee)}<br>
-                                 <strong>Total to Pay: ${Utils.formatCurrency((parseFloat(member.total_due_amount) || 0) + parseFloat(member.monthly_fee) || 0)}</strong>` :
-            `Monthly Fee: ${Utils.formatCurrency(member.monthly_fee)}`}
+                            ${prevDueAmount > 0 ?
+            `Previous Due: ${Utils.formatCurrency(prevDueAmount)}<br>
+                                 Plan Fee: ${Utils.formatCurrency(recurringFee)}<br>
+                                 <strong>Total to Pay: ${Utils.formatCurrency(fullPayAmount)}</strong>` :
+            `Plan Fee: ${Utils.formatCurrency(recurringFee)}`}
                         </div>
                     </div>
                     <div class="form-group">
@@ -3095,20 +3246,20 @@ function showUpdateFeeForm(member) {
     // Auto-calculate payment amount when partial payment checkbox changes
     const feeAmountInput = document.getElementById('feeAmount');
     const calcDetails = document.getElementById('calcDetails');
-    const totalDue = (parseFloat(member.total_due_amount) || 0) + parseFloat(member.monthly_fee) || 0;
+    const totalDue = fullPayAmount;
 
     // Function to update calculation display
     function updateCalculation() {
         const paymentAmount = parseFloat(feeAmountInput.value) || 0;
-        const prevDue = parseFloat(member.total_due_amount) || 0;
-        const monthlyFee = parseFloat(member.monthly_fee) || 0;
+        const prevDue = prevDueAmount;
+        const monthlyFee = recurringFee;
 
         if (prevDue > 0) {
             if (partialPaymentCheckbox.checked) {
                 const remaining = parseFloat(dueAmountInput.value) || 0;
                 calcDetails.innerHTML = `
                     Previous Due: ${Utils.formatCurrency(prevDue)}<br>
-                    Monthly Fee: ${Utils.formatCurrency(monthlyFee)}<br>
+                    Plan Fee: ${Utils.formatCurrency(monthlyFee)}<br>
                     Payment Made: ${Utils.formatCurrency(paymentAmount)}<br>
                     Remaining Due: <strong style="color: red;">${Utils.formatCurrency(remaining)}</strong>
                 `;
@@ -3116,7 +3267,7 @@ function showUpdateFeeForm(member) {
                 const remaining = Math.max(0, totalDue - paymentAmount);
                 calcDetails.innerHTML = `
                     Previous Due: ${Utils.formatCurrency(prevDue)}<br>
-                    Monthly Fee: ${Utils.formatCurrency(monthlyFee)}<br>
+                    Plan Fee: ${Utils.formatCurrency(monthlyFee)}<br>
                     Payment Made: ${Utils.formatCurrency(paymentAmount)}<br>
                     ${remaining > 0 ?
                         `<strong style="color: red;">Remaining Due: ${Utils.formatCurrency(remaining)}</strong>` :
@@ -3124,7 +3275,9 @@ function showUpdateFeeForm(member) {
                 `;
             }
         } else {
-            calcDetails.innerHTML = `Monthly Fee: ${Utils.formatCurrency(monthlyFee)}`;
+            calcDetails.innerHTML = coachingFee > 0
+                ? `Monthly (${Utils.formatCurrency(baseMonthlyFee)}) + Coaching (${Utils.formatCurrency(coachingFee)}) = ${Utils.formatCurrency(monthlyFee)}`
+                : `Monthly Fee: ${Utils.formatCurrency(monthlyFee)}`;
         }
     }
 
@@ -3132,14 +3285,14 @@ function showUpdateFeeForm(member) {
         if (this.checked) {
             dueAmountGroup.style.display = 'block';
             dueAmountInput.required = true;
-            // When partial payment, default to monthly fee only
-            feeAmountInput.value = member.monthly_fee;
+            // When partial payment, default to monthly plan fee only
+            feeAmountInput.value = recurringFee;
             updateCalculation();
         } else {
             dueAmountGroup.style.display = 'none';
             dueAmountInput.required = false;
             dueAmountInput.value = 0;
-            // When full payment, default to total due (previous + monthly fee)
+            // When full payment, default to total due (previous + monthly plan fee)
             feeAmountInput.value = totalDue;
             updateCalculation();
         }
@@ -8271,11 +8424,20 @@ function showApproveRegistration(id) {
                     <div class="form-group"><label>Side (which section)</label><select id="ar_side"><option value="men" ${r.gender !== 'women' ? 'selected' : ''}>Men</option><option value="women" ${r.gender === 'women' ? 'selected' : ''}>Women</option></select></div>
                     <div class="form-group"><label>Member code / serial *</label><input type="text" id="ar_code" required placeholder="Loading suggestion…"><small id="ar_code_hint">${r.gender === 'women' ? 'Female codes start with <strong>F</strong> (e.g. F8765).' : 'Male codes start with <strong>M</strong> (e.g. M8765).'}</small></div>
                     <div class="form-group"><label>Join date</label><input type="date" id="ar_join" value="${today}"></div>
+                    <div class="form-group">
+                        <label>Fee plan *</label>
+                        <select id="ar_fee_plan">
+                            <option value="standard" selected>Monthly — Standard (PKR 5,000)</option>
+                            <option value="coaching">Monthly + Coaching (PKR 5,000 + 6,000 = 11,000)</option>
+                            <option value="custom">Custom Fee / Plan</option>
+                        </select>
+                        <input type="hidden" id="ar_membership_type" value="Monthly">
+                    </div>
                     <div class="form-group"><label>Admission fee</label><input type="number" id="ar_admission" min="0" step="any" value="0"></div>
-                    <div class="form-group"><label>Monthly fee</label><input type="number" id="ar_monthly" min="0" step="any" value="0"></div>
+                    <div class="form-group"><label>Monthly fee</label><input type="number" id="ar_monthly" min="0" step="any" value="5000"></div>
                     <div class="form-group"><label>Locker fee</label><input type="number" id="ar_locker" min="0" step="any" value="0"></div>
-                    <div class="form-group"><label>Personal training fee (PTF)</label><input type="number" id="ar_ptf" min="0" step="any" value="0"></div>
-                    <div class="form-group"><label>Amount paid now</label><input type="number" id="ar_paid" min="0" step="any" value="0"></div>
+                    <div class="form-group"><label>Coaching / Personal training fee (PTF)</label><input type="number" id="ar_ptf" min="0" step="any" value="0"></div>
+                    <div class="form-group"><label>Amount paid now</label><input type="number" id="ar_paid" min="0" step="any" value="5000"></div>
                     <div class="form-group"><label>Payment method</label><select id="ar_method"><option>Cash</option><option>Card</option><option>Bank Transfer</option><option>Easypaisa</option><option>JazzCash</option></select></div>
                     <div class="form-group"><label>Next fee due date</label><input type="date" id="ar_nextdue" value="${nextDue}"></div>
                     <div class="modal-footer">
@@ -8286,6 +8448,73 @@ function showApproveRegistration(id) {
             </div>
         </div>`;
     document.body.insertAdjacentHTML('beforeend', html);
+    const arPlanEl = document.getElementById('ar_fee_plan');
+    const arTypeEl = document.getElementById('ar_membership_type');
+    const arAdmEl = document.getElementById('ar_admission');
+    const arMonEl = document.getElementById('ar_monthly');
+    const arLocEl = document.getElementById('ar_locker');
+    const arPtfEl = document.getElementById('ar_ptf');
+    const arPaidEl = document.getElementById('ar_paid');
+    let arPaidTouched = false;
+    arPaidEl?.addEventListener('input', () => { arPaidTouched = true; });
+    const updateArPaidDefault = () => {
+        if (!arPaidTouched && arPaidEl) {
+            const total = (parseFloat(arAdmEl?.value) || 0) + (parseFloat(arMonEl?.value) || 0) + (parseFloat(arLocEl?.value) || 0) + (parseFloat(arPtfEl?.value) || 0);
+            arPaidEl.value = total;
+        }
+    };
+    arPlanEl?.addEventListener('change', function () {
+        const v = this.value;
+        if (v === 'standard') {
+            if (arTypeEl) arTypeEl.value = 'Monthly';
+            if (arMonEl) arMonEl.value = '5000';
+            if (arPtfEl) arPtfEl.value = '0';
+        } else if (v === 'coaching') {
+            if (arTypeEl) arTypeEl.value = 'Monthly + Coaching';
+            if (arMonEl) arMonEl.value = '5000';
+            if (arPtfEl) arPtfEl.value = '6000';
+        } else if (v.startsWith('pkg:')) {
+            const pkg = _cachedFeePackages.find(p => String(p.id) === v.slice(4));
+            if (pkg) {
+                if (arTypeEl) arTypeEl.value = String(pkg.name || 'Custom').trim();
+                if (arMonEl) arMonEl.value = parseFloat(pkg.price) || 0;
+                if (arAdmEl) arAdmEl.value = parseFloat(pkg.admission_fee) || 0;
+                if (arPtfEl) arPtfEl.value = '0';
+            }
+        } else {
+            if (arTypeEl) arTypeEl.value = 'Custom';
+            arMonEl?.focus();
+        }
+        updateArPaidDefault();
+    });
+    [arAdmEl, arMonEl, arLocEl, arPtfEl].forEach(el => {
+        el?.addEventListener('input', () => {
+            if (arPlanEl) {
+                const mf = parseFloat(arMonEl?.value) || 0;
+                const pf = parseFloat(arPtfEl?.value) || 0;
+                if (Math.abs(mf - 5000) < 0.01 && pf === 0) { arPlanEl.value = 'standard'; if (arTypeEl) arTypeEl.value = 'Monthly'; }
+                else if (Math.abs(mf - 5000) < 0.01 && Math.abs(pf - 6000) < 0.01) { arPlanEl.value = 'coaching'; if (arTypeEl) arTypeEl.value = 'Monthly + Coaching'; }
+                else { arPlanEl.value = 'custom'; if (arTypeEl && (arTypeEl.value === 'Monthly' || arTypeEl.value === 'Monthly + Coaching')) arTypeEl.value = 'Custom'; }
+            }
+            updateArPaidDefault();
+        });
+    });
+    fetch('api/packages.php?action=list&limit=200').then(r => r.json()).then(d => {
+        const rows = (d && d.success && Array.isArray(d.data)) ? d.data.filter(p => p && p.name && parseInt(p.is_active) !== 0) : [];
+        _cachedFeePackages = rows;
+        if (arPlanEl) {
+            const customOpt = arPlanEl.querySelector('option[value="custom"]');
+            rows.forEach(p => {
+                const lower = String(p.name).trim().toLowerCase();
+                if (lower !== 'monthly' && lower !== 'monthly + coaching' && !arPlanEl.querySelector(`option[value="pkg:${p.id}"]`)) {
+                    const o = document.createElement('option');
+                    o.value = `pkg:${p.id}`;
+                    o.textContent = `${String(p.name).trim()} (${Utils.formatCurrency(p.price || 0)})`;
+                    arPlanEl.insertBefore(o, customOpt);
+                }
+            });
+        }
+    }).catch(() => {});
     const loadSuggestedRegCode = (side, forceReplace = false) => {
         const prefix = side === 'women' ? 'F' : 'M';
         const hint = document.getElementById('ar_code_hint');
@@ -8329,6 +8558,7 @@ function saveApproveRegistration() {
         id: document.getElementById('ar_id')?.value,
         gender: side,
         member_code: check.code,
+        membership_type: document.getElementById('ar_membership_type')?.value || 'Monthly',
         join_date: document.getElementById('ar_join')?.value,
         admission_fee: document.getElementById('ar_admission')?.value || 0,
         monthly_fee: document.getElementById('ar_monthly')?.value || 0,
